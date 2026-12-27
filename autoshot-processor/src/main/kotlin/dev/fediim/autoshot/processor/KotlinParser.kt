@@ -18,7 +18,12 @@ package dev.fediim.autoshot.processor
 
 data class ParsedAnnotation(val name: String, val args: String, val fullText: String)
 
-data class PreviewParameterInfo(val name: String, val type: String, val annotationText: String)
+data class PreviewParameterInfo(
+    val name: String,
+    val type: String,
+    val annotationText: String,
+    val useNamedArg: Boolean = false,
+)
 
 data class PreviewFunctionInfo(
     val name: String,
@@ -28,6 +33,9 @@ data class PreviewFunctionInfo(
     val isInternal: Boolean,
     val previewAnnotations: List<ParsedAnnotation>,
     val previewParameter: PreviewParameterInfo?,
+    val line: Int = 1,
+    val privateModifierStartOffset: Int? = null,
+    val privateModifierEndOffset: Int? = null,
 )
 
 data class CustomAnnotationInfo(
@@ -38,55 +46,118 @@ data class CustomAnnotationInfo(
 class KotlinParser(private val content: String, private val filePath: String) {
     var packageName = ""
     val imports = mutableListOf<String>()
+    val importAliases = mutableMapOf<String, String>()
     val customAnnotations = mutableListOf<CustomAnnotationInfo>()
     val previewFunctions = mutableListOf<PreviewFunctionInfo>()
+    val ignoredPreviews = mutableListOf<IgnoredPreviewEntry>()
+    val diagnostics = mutableListOf<Diagnostic>()
 
     fun parse(knownPreviewAnnotations: Set<String>) {
         val tokens = KotlinLexer(content).tokenize()
         var i = 0
+        var braceDepth = 0
 
-        fun nextToken(): Token? = if (i < tokens.size) tokens[i++] else null
         fun peekToken(offset: Int = 0): Token? = if (i + offset < tokens.size) tokens[i + offset] else null
+        fun nextToken(): Token? = if (i < tokens.size) tokens[i++] else null
+
+        fun readQualifiedName(): String {
+            val first = peekToken() ?: return ""
+            if (first.type != TokenType.IDENTIFIER && first.type != TokenType.MODIFIER) return ""
+            val sb = StringBuilder(nextToken()!!.text)
+            while (peekToken()?.type == TokenType.DOT) {
+                val afterDot = peekToken(1) ?: break
+                if (afterDot.type == TokenType.IDENTIFIER || afterDot.type == TokenType.MODIFIER) {
+                    nextToken() // .
+                    sb.append('.').append(nextToken()!!.text)
+                } else {
+                    break
+                }
+            }
+            return sb.toString()
+        }
+
+        fun consumeAngleGroup(): Boolean {
+            if (peekToken()?.text != "<") return false
+            var depth = 0
+            while (i < tokens.size) {
+                val t = tokens[i++]
+                if (t.text == "<") depth++
+                if (t.text == ">") {
+                    depth--
+                    if (depth == 0) return true
+                }
+            }
+            return true
+        }
 
         val currentAnnotations = mutableListOf<ParsedAnnotation>()
+        val currentModifiers = mutableListOf<Token>()
+
+        fun clearPending() {
+            currentAnnotations.clear()
+            currentModifiers.clear()
+        }
 
         while (i < tokens.size) {
             val token = tokens[i]
             when (token.type) {
+                TokenType.LBRACE -> {
+                    braceDepth++
+                    clearPending()
+                    i++
+                }
+
+                TokenType.RBRACE -> {
+                    if (braceDepth > 0) braceDepth--
+                    clearPending()
+                    i++
+                }
+
                 TokenType.PACKAGE -> {
                     i++
-                    val pkg = nextToken()
-                    if (pkg != null && (pkg.type == TokenType.IDENTIFIER || pkg.type == TokenType.OTHER)) {
-                        packageName = pkg.text
+                    val pkg = readQualifiedName()
+                    if (pkg.isNotEmpty()) {
+                        packageName = pkg
                     }
-                    currentAnnotations.clear()
+                    clearPending()
                 }
 
                 TokenType.IMPORT -> {
                     i++
-                    val imp = nextToken()
-                    if (imp != null && (imp.type == TokenType.IDENTIFIER || imp.type == TokenType.OTHER)) {
-                        var importText = imp.text
-                        if (peekToken()?.text == "*") {
-                            importText += "*"
-                            i++ // consume the "*" token
+                    var importText = readQualifiedName()
+                    if (importText.isNotEmpty()) {
+                        if (peekToken()?.type == TokenType.DOT && peekToken(1)?.text == "*") {
+                            i += 2
+                            importText += ".*"
+                        } else if (peekToken()?.text == "as" && peekToken(1)?.type == TokenType.IDENTIFIER) {
+                            i++ // consume 'as'
+                            val alias = nextToken()!!.text
+                            importAliases[alias] = importText
+                            importText = "$importText as $alias"
                         }
                         imports.add(importText)
                     }
-                    currentAnnotations.clear()
+                    clearPending()
                 }
 
                 TokenType.ANNOTATION -> {
                     val annotationText = token.text
-                    val name = annotationText.substringBefore('(').removePrefix("@")
+                    val rawName = annotationText.substringBefore('(').removePrefix("@")
                     val args = if (annotationText.contains('(')) "(" + annotationText.substringAfter('(') else ""
-                    currentAnnotations.add(ParsedAnnotation(name, args, annotationText))
+                    if (!rawName.startsWith("file:")) {
+                        val normalizedName = if (rawName.contains(':')) rawName.substringAfter(':') else rawName
+                        currentAnnotations.add(ParsedAnnotation(normalizedName, args, annotationText))
+                    }
+                    i++
+                }
+
+                TokenType.MODIFIER -> {
+                    currentModifiers.add(token)
                     i++
                 }
 
                 TokenType.IDENTIFIER -> {
-                    // Check for annotation class declaration: "annotation" "class" <Name>
-                    if (token.text == "annotation" && peekToken(1)?.text == "class") {
+                    if (braceDepth == 0 && token.text == "annotation" && peekToken(1)?.text == "class") {
                         i += 2 // skip annotation class
                         val nameToken = nextToken()
                         if (nameToken != null && nameToken.type == TokenType.IDENTIFIER) {
@@ -97,113 +168,170 @@ class KotlinParser(private val content: String, private val filePath: String) {
                                 customAnnotations.add(CustomAnnotationInfo(nameToken.text, currentAnnotations.toList()))
                             }
                         }
-                        currentAnnotations.clear()
-                    } else if (token.text == "class" || token.text == "interface" || token.text == "object") {
-                        currentAnnotations.clear()
+                        clearPending()
+                    } else if (token.text in NON_DECLARATION_PREFIX_KEYWORDS) {
                         i++
                     } else {
-                        currentAnnotations.clear()
+                        clearPending()
                         i++
                     }
                 }
 
                 TokenType.FUN -> {
-                    i++
-                    val nameToken = nextToken()
-                    if (nameToken != null && nameToken.type == TokenType.IDENTIFIER) {
-                        val functionName = nameToken.text
-                        val hasComposable = currentAnnotations.any { it.name == "Composable" || it.name.endsWith(".Composable") }
-                        val previewAnnos = currentAnnotations.filter { ann ->
+                    val funLine = token.line
+                    val annos = currentAnnotations.toList()
+                    val mods = currentModifiers.toList()
+                    clearPending()
+                    i++ // consume fun
+
+                    val hasTypeParameters = consumeAngleGroup()
+
+                    // Handle nullable or parenthesized receiver like fun (() -> Unit).Foo()
+                    var isExtension = false
+                    var functionName: String? = null
+                    if (peekToken()?.type == TokenType.LPAREN) {
+                        // Anonymous function or function-type receiver; skip parens
+                        var parenDepth = 0
+                        while (i < tokens.size) {
+                            val t = tokens[i++]
+                            if (t.type == TokenType.LPAREN) parenDepth++
+                            if (t.type == TokenType.RPAREN) {
+                                parenDepth--
+                                if (parenDepth == 0) break
+                            }
+                        }
+                        if (peekToken()?.text == "?") i++
+                        if (peekToken()?.type == TokenType.DOT) {
+                            isExtension = true
+                            i++
+                            val nameTok = nextToken()
+                            if (nameTok?.type == TokenType.IDENTIFIER) {
+                                functionName = nameTok.text
+                            }
+                        }
+                    } else if (peekToken()?.type == TokenType.IDENTIFIER) {
+                        var candidate = nextToken()!!.text
+                        while (true) {
+                            if (peekToken()?.text == "<") {
+                                consumeAngleGroup()
+                            }
+                            if (peekToken()?.text == "?") {
+                                i++
+                            }
+                            if (peekToken()?.type == TokenType.DOT) {
+                                isExtension = true
+                                i++ // consume dot
+                                val nextIdent = nextToken()
+                                if (nextIdent?.type == TokenType.IDENTIFIER) {
+                                    candidate = nextIdent.text
+                                } else {
+                                    break
+                                }
+                            } else {
+                                break
+                            }
+                        }
+                        functionName = candidate
+                    }
+
+                    if (functionName != null) {
+                        val hasComposable = annos.any { isComposableAnnotation(it.name) }
+                        val previewAnnos = annos.filter { ann ->
                             isPreviewAnnotationName(ann.name, knownPreviewAnnotations)
                         }
+                        val hasIgnore = annos.any { isIgnorePreviewAnnotation(it.name) }
 
-                        val hasIgnore = currentAnnotations.any { it.name == "IgnorePreview" || it.name.endsWith(".IgnorePreview") }
+                        if (hasComposable && previewAnnos.isNotEmpty()) {
+                            if (hasIgnore) {
+                                ignoredPreviews.add(
+                                    IgnoredPreviewEntry(
+                                        file = filePath,
+                                        packageName = packageName,
+                                        functionName = functionName,
+                                        line = funLine,
+                                    ),
+                                )
+                            } else if (braceDepth > 0) {
+                                diagnostics.add(
+                                    Diagnostic(
+                                        severity = DiagnosticSeverity.WARNING,
+                                        code = "NON_TOP_LEVEL_PREVIEW",
+                                        file = filePath,
+                                        line = funLine,
+                                        message = "Preview function '$functionName' is not top-level and cannot be wrapped.",
+                                    ),
+                                )
+                            } else if (hasTypeParameters) {
+                                diagnostics.add(
+                                    Diagnostic(
+                                        severity = DiagnosticSeverity.WARNING,
+                                        code = "GENERIC_PREVIEW_UNSUPPORTED",
+                                        file = filePath,
+                                        line = funLine,
+                                        message = "Generic preview function '$functionName' is not supported for screenshot wrapper generation.",
+                                    ),
+                                )
+                            } else if (isExtension) {
+                                diagnostics.add(
+                                    Diagnostic(
+                                        severity = DiagnosticSeverity.WARNING,
+                                        code = "EXTENSION_PREVIEW_UNSUPPORTED",
+                                        file = filePath,
+                                        line = funLine,
+                                        message = "Extension preview function '$functionName' is not supported for screenshot wrapper generation.",
+                                    ),
+                                )
+                            } else {
+                                val privateMod = mods.firstOrNull { it.text == "private" }
+                                val isPrivate = privateMod != null
+                                val isInternal = mods.any { it.text == "internal" }
 
-                        if (hasComposable && previewAnnos.isNotEmpty() && !hasIgnore) {
-                            var isPrivate = false
-                            var isInternal = false
-                            var k = i - 3
-                            while (k >= 0 && (tokens[k].type == TokenType.MODIFIER || tokens[k].type == TokenType.ANNOTATION || tokens[k].text == "expect" || tokens[k].text == "actual")) {
-                                if (tokens[k].text == "private") isPrivate = true
-                                if (tokens[k].text == "internal") isInternal = true
-                                k--
-                            }
-
-                            var previewParameter: PreviewParameterInfo? = null
-                            if (peekToken()?.type == TokenType.LPAREN) {
-                                i++ // skip (
-                                val paramTokens = mutableListOf<Token>()
-                                var parenCount = 1
-                                while (i < tokens.size && parenCount > 0) {
-                                    val t = tokens[i]
-                                    if (t.type == TokenType.LPAREN) {
-                                        parenCount++
-                                    } else if (t.type == TokenType.RPAREN) {
-                                        parenCount--
+                                val paramTokens = if (peekToken()?.type == TokenType.LPAREN) {
+                                    i++ // skip (
+                                    val collected = mutableListOf<Token>()
+                                    var parenCount = 1
+                                    while (i < tokens.size && parenCount > 0) {
+                                        val t = tokens[i]
+                                        if (t.type == TokenType.LPAREN) {
+                                            parenCount++
+                                        } else if (t.type == TokenType.RPAREN) {
+                                            parenCount--
+                                        }
+                                        if (parenCount > 0) {
+                                            collected.add(t)
+                                        }
+                                        i++
                                     }
-
-                                    if (parenCount > 0) {
-                                        paramTokens.add(t)
-                                    }
-                                    i++
+                                    collected
+                                } else {
+                                    emptyList()
                                 }
 
-                                var p = 0
-                                while (p < paramTokens.size) {
-                                    val pt = paramTokens[p]
-                                    if (pt.type == TokenType.ANNOTATION && (pt.text.startsWith("@PreviewParameter") || pt.text.contains(".PreviewParameter"))) {
-                                        val annotationText = pt.text
-                                        var nameIndex = p + 1
-                                        while (nameIndex < paramTokens.size && paramTokens[nameIndex].type != TokenType.IDENTIFIER) {
-                                            nameIndex++
-                                        }
-                                        if (nameIndex < paramTokens.size) {
-                                            val paramName = paramTokens[nameIndex].text
-                                            var colonIndex = nameIndex + 1
-                                            while (colonIndex < paramTokens.size && paramTokens[colonIndex].text != ":") {
-                                                colonIndex++
-                                            }
-                                            if (colonIndex < paramTokens.size) {
-                                                val typeBuilder = StringBuilder()
-                                                var tIndex = colonIndex + 1
-                                                var angleCount = 0
-                                                while (tIndex < paramTokens.size) {
-                                                    val text = paramTokens[tIndex].text
-                                                    if (text == "<") angleCount++
-                                                    if (text == ">") angleCount--
-                                                    if (text == "," && angleCount == 0) break
-                                                    if (text == "=" && angleCount == 0) break
-                                                    typeBuilder.append(text).append(" ")
-                                                    tIndex++
-                                                }
-                                                val paramType = typeBuilder.toString().trim()
-                                                previewParameter = PreviewParameterInfo(paramName, paramType, annotationText)
-                                            }
-                                        }
-                                        break
-                                    }
-                                    p++
+                                val paramResult = parseParameters(paramTokens, functionName, funLine)
+                                if (paramResult.isValid) {
+                                    previewFunctions.add(
+                                        PreviewFunctionInfo(
+                                            name = functionName,
+                                            packageName = packageName,
+                                            filePath = filePath,
+                                            isPrivate = isPrivate,
+                                            isInternal = isInternal,
+                                            previewAnnotations = previewAnnos,
+                                            previewParameter = paramResult.previewParameter,
+                                            line = funLine,
+                                            privateModifierStartOffset = privateMod?.startOffset,
+                                            privateModifierEndOffset = privateMod?.endOffset,
+                                        ),
+                                    )
                                 }
                             }
-                            previewFunctions.add(
-                                PreviewFunctionInfo(
-                                    name = functionName,
-                                    packageName = packageName,
-                                    filePath = filePath,
-                                    isPrivate = isPrivate,
-                                    isInternal = isInternal,
-                                    previewAnnotations = previewAnnos,
-                                    previewParameter = previewParameter,
-                                ),
-                            )
                         }
                     }
-                    currentAnnotations.clear()
                 }
 
                 else -> {
-                    if (token.type != TokenType.MODIFIER && token.type != TokenType.OTHER) {
-                        currentAnnotations.clear()
+                    if (token.text == ";") {
+                        clearPending()
                     }
                     i++
                 }
@@ -211,32 +339,255 @@ class KotlinParser(private val content: String, private val filePath: String) {
         }
     }
 
-    private fun isPreviewAnnotationName(name: String, knownPreviewAnnotations: Set<String>): Boolean {
-        if (name == "Preview" || name == "PreviewLightDark") return true
-        if (knownPreviewAnnotations.contains(name)) return true
-        val resolved = resolveImport(name, knownPreviewAnnotations)
-        return resolved == AnnotationImports.PREVIEW ||
-            resolved == AnnotationImports.KMP_PREVIEW ||
-            resolved == "androidx.compose.ui.tooling.preview.PreviewLightDark" ||
-            knownPreviewAnnotations.contains(resolved)
+    private data class ParameterParseResult(
+        val isValid: Boolean,
+        val previewParameter: PreviewParameterInfo? = null,
+    )
+
+    private fun parseParameters(
+        paramTokens: List<Token>,
+        functionName: String,
+        funLine: Int,
+    ): ParameterParseResult {
+        if (paramTokens.isEmpty()) return ParameterParseResult(isValid = true)
+
+        val segments = splitTopLevelCommas(paramTokens)
+        val previewParams = mutableListOf<Pair<Int, PreviewParameterInfo>>()
+
+        segments.forEachIndexed { segIndex, segment ->
+            if (segment.isEmpty()) return@forEachIndexed
+            val previewParamAnnoIndex = segment.indexOfFirst { tok ->
+                tok.type == TokenType.ANNOTATION && isPreviewParameterAnnotation(tok.text)
+            }
+            val hasDefault = hasTopLevelEquals(segment)
+
+            if (previewParamAnnoIndex >= 0) {
+                val annotationText = normalizePreviewParameterAnnotation(segment[previewParamAnnoIndex].text)
+                val colonIndex = findTopLevelColon(segment)
+                if (colonIndex > 0) {
+                    val nameToken = segment.subList(0, colonIndex).lastOrNull {
+                        it.type == TokenType.IDENTIFIER || it.type == TokenType.MODIFIER
+                    }
+                    if (nameToken != null) {
+                        val typeTokens = mutableListOf<Token>()
+                        var angleCount = 0
+                        var parenCount = 0
+                        for (idx in (colonIndex + 1) until segment.size) {
+                            val tok = segment[idx]
+                            if (tok.text == "<") angleCount++
+                            if (tok.text == ">") angleCount--
+                            if (tok.type == TokenType.LPAREN) parenCount++
+                            if (tok.type == TokenType.RPAREN) parenCount--
+                            if (tok.text == "=" && angleCount == 0 && parenCount == 0) break
+                            typeTokens.add(tok)
+                        }
+                        val paramType = formatTypeTokens(typeTokens)
+                        previewParams.add(
+                            segIndex to PreviewParameterInfo(
+                                name = nameToken.text,
+                                type = paramType,
+                                annotationText = annotationText,
+                                useNamedArg = segIndex > 0,
+                            ),
+                        )
+                    }
+                }
+            } else if (!hasDefault) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "REQUIRED_PARAMETER_UNSUPPORTED",
+                        file = filePath,
+                        line = funLine,
+                        message = "Preview function '$functionName' has a required non-@PreviewParameter argument and cannot be wrapped.",
+                    ),
+                )
+                return ParameterParseResult(isValid = false)
+            }
+        }
+
+        if (previewParams.size > 1) {
+            diagnostics.add(
+                Diagnostic(
+                    severity = DiagnosticSeverity.WARNING,
+                    code = "MULTIPLE_PREVIEW_PARAMETERS_UNSUPPORTED",
+                    file = filePath,
+                    line = funLine,
+                    message = "Preview function '$functionName' declares multiple @PreviewParameter arguments, which is not supported.",
+                ),
+            )
+            return ParameterParseResult(isValid = false)
+        }
+
+        return ParameterParseResult(isValid = true, previewParameter = previewParams.firstOrNull()?.second)
     }
 
-    private fun resolveImport(name: String, knownPreviewAnnotations: Set<String>): String {
-        val exactMatch = imports.find { it.endsWith(".$name") }
-        if (exactMatch != null) return exactMatch
+    private fun splitTopLevelCommas(tokens: List<Token>): List<List<Token>> {
+        val result = mutableListOf<List<Token>>()
+        val current = mutableListOf<Token>()
+        var parenDepth = 0
+        var angleDepth = 0
+        var bracketDepth = 0
+
+        for (tok in tokens) {
+            when (tok.text) {
+                "(" -> parenDepth++
+                ")" -> if (parenDepth > 0) parenDepth--
+                "<" -> angleDepth++
+                ">" -> if (angleDepth > 0) angleDepth--
+                "[" -> bracketDepth++
+                "]" -> if (bracketDepth > 0) bracketDepth--
+            }
+            if (tok.text == "," && parenDepth == 0 && angleDepth == 0 && bracketDepth == 0) {
+                result.add(current.toList())
+                current.clear()
+            } else {
+                current.add(tok)
+            }
+        }
+        if (current.isNotEmpty()) {
+            result.add(current.toList())
+        }
+        return result
+    }
+
+    private fun findTopLevelColon(tokens: List<Token>): Int {
+        var parenDepth = 0
+        var angleDepth = 0
+        for (idx in tokens.indices) {
+            val text = tokens[idx].text
+            when (text) {
+                "(" -> parenDepth++
+                ")" -> if (parenDepth > 0) parenDepth--
+                "<" -> angleDepth++
+                ">" -> if (angleDepth > 0) angleDepth--
+                ":" -> if (parenDepth == 0 && angleDepth == 0) return idx
+            }
+        }
+        return -1
+    }
+
+    private fun hasTopLevelEquals(tokens: List<Token>): Boolean {
+        var parenDepth = 0
+        var angleDepth = 0
+        for (tok in tokens) {
+            when (tok.text) {
+                "(" -> parenDepth++
+                ")" -> if (parenDepth > 0) parenDepth--
+                "<" -> angleDepth++
+                ">" -> if (angleDepth > 0) angleDepth--
+                "=" -> if (parenDepth == 0 && angleDepth == 0) return true
+            }
+        }
+        return false
+    }
+
+    private fun formatTypeTokens(tokens: List<Token>): String {
+        if (tokens.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (idx in tokens.indices) {
+            val text = tokens[idx].text
+            val prev = if (idx > 0) tokens[idx - 1].text else null
+            val needsSpace = prev != null &&
+                prev != "." &&
+                prev != "<" &&
+                prev != "(" &&
+                text != "." &&
+                text != "<" &&
+                text != ">" &&
+                text != "?" &&
+                text != "," &&
+                text != ")"
+            if (needsSpace) sb.append(' ')
+            sb.append(text)
+        }
+        return sb.toString().trim()
+    }
+
+    private fun isPreviewParameterAnnotation(text: String): Boolean {
+        val rawName = text.substringBefore('(').removePrefix("@")
+        val normalized = if (rawName.contains(':')) rawName.substringAfter(':') else rawName
+        return normalized == AnnotationNames.PREVIEW_PARAMETER ||
+            normalized.endsWith(".${AnnotationNames.PREVIEW_PARAMETER}")
+    }
+
+    private fun normalizePreviewParameterAnnotation(text: String): String {
+        val withoutAt = text.removePrefix("@")
+        val colonIdx = withoutAt.indexOf(':')
+        val parenIdx = withoutAt.indexOf('(')
+        return if (colonIdx > 0 && (parenIdx == -1 || colonIdx < parenIdx)) {
+            "@${withoutAt.substring(colonIdx + 1)}"
+        } else {
+            text
+        }
+    }
+
+    private fun isComposableAnnotation(name: String): Boolean {
+        val resolved = resolveExplicitOrAlias(name)
+        if (resolved != null) {
+            return resolved == AnnotationImports.COMPOSABLE_FQN
+        }
+        return name == AnnotationNames.COMPOSABLE || name.endsWith(".${AnnotationNames.COMPOSABLE}")
+    }
+
+    private fun isIgnorePreviewAnnotation(name: String): Boolean {
+        val resolved = resolveExplicitOrAlias(name)
+        if (resolved != null) {
+            return resolved == AnnotationImports.IGNORE_PREVIEW
+        }
+        return name == "IgnorePreview" || name.endsWith(".IgnorePreview")
+    }
+
+    private fun isPreviewAnnotationName(name: String, knownPreviewAnnotations: Set<String>): Boolean {
+        val aliasedFqn = importAliases[name]
+        if (aliasedFqn != null) {
+            return isKnownPreviewFqn(aliasedFqn, knownPreviewAnnotations)
+        }
+
+        if (name.contains('.')) {
+            return isKnownPreviewFqn(name, knownPreviewAnnotations)
+        }
+
+        val explicitImport = findExplicitImportForShortName(name)
+        if (explicitImport != null) {
+            return isKnownPreviewFqn(explicitImport, knownPreviewAnnotations)
+        }
+
+        if (knownPreviewAnnotations.contains(name)) return true
+        if (packageName.isNotEmpty() && knownPreviewAnnotations.contains("$packageName.$name")) return true
 
         val wildcardMatches = imports.filter { it.endsWith(".*") }
         for (wildcardMatch in wildcardMatches) {
-            val base = wildcardMatch.removeSuffix("*")
-            val possibleQName = base + name
-            if (possibleQName == AnnotationImports.PREVIEW ||
-                possibleQName == AnnotationImports.KMP_PREVIEW ||
-                possibleQName == "androidx.compose.ui.tooling.preview.PreviewLightDark" ||
-                knownPreviewAnnotations.contains(possibleQName)
-            ) {
-                return possibleQName
+            val possibleQName = wildcardMatch.removeSuffix("*") + name
+            if (isKnownPreviewFqn(possibleQName, knownPreviewAnnotations)) {
+                return true
             }
         }
-        return name
+
+        return name == "Preview" || name == "PreviewLightDark"
+    }
+
+    private fun isKnownPreviewFqn(fqn: String, knownPreviewAnnotations: Set<String>): Boolean {
+        return fqn == AnnotationImports.PREVIEW ||
+            fqn == AnnotationImports.KMP_PREVIEW ||
+            fqn == AnnotationImports.PREVIEW_LIGHT_DARK ||
+            knownPreviewAnnotations.contains(fqn)
+    }
+
+    private fun resolveExplicitOrAlias(name: String): String? {
+        importAliases[name]?.let { return it }
+        if (name.contains('.')) return name
+        return findExplicitImportForShortName(name)
+    }
+
+    private fun findExplicitImportForShortName(name: String): String? {
+        return imports
+            .asSequence()
+            .filter { !it.endsWith(".*") && !it.contains(" as ") }
+            .firstOrNull { it.endsWith(".$name") }
+    }
+
+    private companion object {
+        val NON_DECLARATION_PREFIX_KEYWORDS = setOf("data", "sealed", "enum", "value", "inner")
     }
 }

@@ -16,6 +16,7 @@
 
 package dev.fediim.plugin.autoshot
 
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 
@@ -25,13 +26,14 @@ import org.gradle.api.provider.Property
 interface AutoShotExtension {
     /**
      * Whether to use Kotlin Symbol Processing (KSP) for generating screenshot test wrappers.
-     * If set to false, AutoShot will run in Standalone mode via a JVM task on raw source files.
-     * Default is true.
+     * If set to false, AutoShot runs in Standalone mode via a JVM task on raw source files
+     * without interfering with other KSP processors in the module.
+     * Default is true when KSP is available on the build classpath.
      */
     val useKsp: Property<Boolean>
 
     /**
-     * A list of fully qualified names of custom preview annotations to recognize.
+     * A list of fully qualified names of custom preview annotations to recognize in Standalone mode.
      */
     val customAnnotations: ListProperty<String>
 
@@ -48,8 +50,8 @@ interface AutoShotExtension {
     val engineVersion: Property<String>
 
     /**
-     * Build variant names targeted by the screenshot test suite. When left empty, defaults to `["debug"]`
-     * if no flavor-prefixed variants exist or only standard build types are used.
+     * Build variant names targeted by the screenshot test suite. When left empty, defaults to
+     * debug-type variants (including flavor combinations when product flavors are configured).
      */
     val targetVariants: ListProperty<String>
 
@@ -58,4 +60,42 @@ interface AutoShotExtension {
      * Optional; left unset when not configured.
      */
     val imageDifferenceThreshold: Property<Float>
+
+    /**
+     * Enables strict generation checks (fails on parse/generation errors and private preview violations).
+     * Defaults to `false`.
+     */
+    val strict: Property<Boolean>
+
+    /**
+     * Fails wrapper generation (exit code 4) when any private `@Preview` function is discovered.
+     * Defaults to `false`.
+     */
+    val failOnPrivatePreviews: Property<Boolean>
+
+    /**
+     * Whether to sync generated wrappers into `src/<suiteName>/kotlin` instead of wiring them
+     * solely through AGP's generated source directory (`build/generated/autoshot/<variant>/kotlin`).
+     * Defaults to `false`.
+     */
+    val writeToSourceSet: Property<Boolean>
+
+    /**
+     * When `true`, the finalized report task automatically copies rendered previews into reference
+     * baseline locations ONLY for `MISSING_BASELINE` entries (never overwriting `VISUAL_DIFF` baselines).
+     * Defaults to `false`.
+     */
+    val autoRecordMissingBaselines: Property<Boolean>
+
+    /**
+     * Controls base64 PNG embedding in the standalone HTML report: `"all"`, `"failures"`, or `"none"`.
+     * Defaults to `"all"`.
+     */
+    val embedHtmlImages: Property<String>
+
+    /**
+     * Base output directory for AutoShot JSON, Markdown, and HTML reports.
+     * Defaults to `<buildDir>/reports/autoshot`.
+     */
+    val reportOutputDir: DirectoryProperty
 }

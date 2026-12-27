@@ -51,11 +51,18 @@ mavenPublishing {
     publishToMavenCentral()
 }
 
+tasks.named<Jar>("jar") {
+    manifest {
+        attributes["Implementation-Version"] = project.version.toString()
+    }
+}
+
 tasks.register<Jar>("fatJar") {
     archiveClassifier.set("standalone")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes["Main-Class"] = "dev.fediim.autoshot.processor.CliMain"
+        attributes["Implementation-Version"] = project.version.toString()
     }
     from(sourceSets.main.get().output)
     from({

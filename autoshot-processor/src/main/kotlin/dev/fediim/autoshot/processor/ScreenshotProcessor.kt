@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Fediim Open Source Project
+ * Copyright 2026 The Fediim Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,12 +22,13 @@ import com.google.devtools.ksp.processing.Dependencies
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
+import com.google.devtools.ksp.symbol.FileLocation
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
-import com.google.devtools.ksp.symbol.KSValueArgument
+import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.Origin
 import com.google.devtools.ksp.validate
 import java.io.File
@@ -35,21 +36,14 @@ import java.io.OutputStreamWriter
 
 /**
  * `ScreenshotProcessor` is a Kotlin Symbol Processor (KSP) class responsible for identifying functions
- * annotated with specific annotations, such as `@Preview`, in Kotlin or Java source files during
- * compilation and automatically generating test files for these functions.
- *
- * This processor uses the KSP API to resolve, validate, and process source files and their components.
- *
- * @constructor Creates an instance of `ScreenshotProcessor`.
- * @param environment Provides the compilation environment, such as utilities for generating files and logging.
- * @param config Holds configuration details for the processor, including excluded paths or other settings.
+ * annotated with Compose preview annotations during compilation and outputting structured metadata
+ * (`autoshot_metadata.txt`) for deterministic wrapper generation and reporting.
  */
 class ScreenshotProcessor(
     private val environment: SymbolEnvironmentProxy,
     private val config: ProcessorConfig,
 ) : SymbolProcessor {
 
-    // Dummy proxy to allow testing or actualSymbolProcessorEnvironment
     constructor(environment: SymbolProcessorEnvironment, config: ProcessorConfig) : this(
         SymbolEnvironmentProxy.Real(environment),
         config,
@@ -57,11 +51,17 @@ class ScreenshotProcessor(
 
     private val isPreviewCache = mutableMapOf<String, Boolean>().apply {
         put(AnnotationImports.PREVIEW, true)
+        put(AnnotationImports.PREVIEW_LIGHT_DARK, true)
         put(AnnotationImports.KMP_PREVIEW, true)
     }
 
     private val collectedFunctions = mutableListOf<KspFunctionInfo>()
-    private val privatePreviewViolations = mutableListOf<Pair<String, String>>() // Pair<FilePath, FunctionName>
+    private val privatePreviewViolations = mutableListOf<PrivateViolationEntry>()
+    private val ignoredPreviews = mutableListOf<IgnoredPreviewEntry>()
+    private val diagnostics = mutableListOf<Diagnostic>()
+    private val originatingFiles = linkedSetOf<KSFile>()
+    private val processedFilePaths = mutableSetOf<String>()
+    private var metadataWritten = false
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         listOf(AnnotationImports.PREVIEW, AnnotationImports.KMP_PREVIEW).forEach { previewFqn ->
@@ -77,67 +77,165 @@ class ScreenshotProcessor(
         resolver.getNewFiles()
             .filter { it.origin == Origin.KOTLIN || it.origin == Origin.JAVA }
             .filter { file ->
+                val normalizedPath = file.filePath.replace('\\', '/')
                 config.excludedPaths().none { path ->
-                    file.filePath.contains(path, ignoreCase = true)
+                    normalizedPath.contains(path, ignoreCase = true)
                 }
             }
             .forEach { sourceFile ->
-                processSourceFile(sourceFile)
+                if (processedFilePaths.add(sourceFile.filePath)) {
+                    originatingFiles.add(sourceFile)
+                    processSourceFile(sourceFile)
+                }
             }
-
-        if (privatePreviewViolations.isNotEmpty()) {
-            writeViolationReport()
-        }
-
-        if (collectedFunctions.isNotEmpty()) {
-            writeMetadataFile()
-        }
 
         return emptyList()
     }
 
+    override fun finish() {
+        if (metadataWritten) return
+        metadataWritten = true
+        writeMetadataFile()
+    }
+
     private fun processSourceFile(sourceFile: KSFile) {
-        val allFunctions = sourceFile.declarations.filterIsInstance<KSFunctionDeclaration>()
+        val packageName = sourceFile.packageName.asString()
+        val sourceFileName = sourceFile.fileName.removeSuffix(".kt")
+        val allFunctions = sourceFile.declarations.filterIsInstance<KSFunctionDeclaration>().toList()
+
+        // Warn about non-top-level preview functions inside classes/objects
+        sourceFile.declarations
+            .filterIsInstance<KSClassDeclaration>()
+            .forEach { classDecl ->
+                inspectNestedDeclarations(classDecl, sourceFile.filePath)
+            }
+
+        val validFunctions = mutableListOf<Pair<KSFunctionDeclaration, List<KSAnnotation>>>()
 
         allFunctions.forEach { func ->
-            val isPreviewFunc = func.annotations.any { annotation ->
+            val previewAnnos = func.annotations.filter { annotation ->
                 val annotationType = annotation.annotationType.resolve().declaration as? KSClassDeclaration
                 annotationType != null && isPreview(annotationType)
-            }
-
-            if (isPreviewFunc && func.isPrivate()) {
-                privatePreviewViolations.add(sourceFile.filePath to func.simpleName.asString())
-            }
-        }
-
-        val validFunctions = allFunctions
-            .filter { !it.isPrivate() }
-            .filter { func ->
-                func.annotations.none { annotation ->
-                    annotation.annotationType.resolve().declaration.qualifiedName?.asString() == "dev.fediim.autoshot.annotation.IgnorePreview"
-                }
-            }
-            .mapNotNull { func ->
-                if (!func.validate()) return@mapNotNull null
-
-                val previewAnnos = func.annotations.filter { annotation ->
-                    val annotationType = annotation.annotationType.resolve().declaration as? KSClassDeclaration
-                    annotationType != null && isPreview(annotationType)
-                }.toList()
-
-                if (previewAnnos.isNotEmpty()) {
-                    func to previewAnnos
-                } else {
-                    null
-                }
             }.toList()
 
+            if (previewAnnos.isEmpty()) return@forEach
+
+            val hasComposable = func.annotations.any { annotation ->
+                annotation.annotationType.resolve().declaration.qualifiedName?.asString() == AnnotationImports.COMPOSABLE_FQN ||
+                    annotation.shortName.asString() == AnnotationNames.COMPOSABLE
+            }
+            if (!hasComposable) return@forEach
+
+            val line = (func.location as? FileLocation)?.lineNumber
+            val funcName = func.simpleName.asString()
+
+            val hasIgnore = func.annotations.any { annotation ->
+                annotation.annotationType.resolve().declaration.qualifiedName?.asString() == AnnotationImports.IGNORE_PREVIEW
+            }
+            if (hasIgnore) {
+                ignoredPreviews.add(
+                    IgnoredPreviewEntry(
+                        file = sourceFile.filePath,
+                        packageName = packageName,
+                        functionName = funcName,
+                        line = line,
+                    ),
+                )
+                return@forEach
+            }
+
+            if (func.isPrivate()) {
+                privatePreviewViolations.add(
+                    PrivateViolationEntry(
+                        file = sourceFile.filePath,
+                        packageName = packageName,
+                        functionName = funcName,
+                        line = line,
+                    ),
+                )
+                return@forEach
+            }
+
+            if (!func.validate()) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "UNRESOLVED_PREVIEW_SYMBOL",
+                        file = sourceFile.filePath,
+                        line = line,
+                        message = "Preview function '$funcName' could not be validated by KSP and was skipped.",
+                    ),
+                )
+                return@forEach
+            }
+
+            if (func.extensionReceiver != null) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "EXTENSION_PREVIEW_UNSUPPORTED",
+                        file = sourceFile.filePath,
+                        line = line,
+                        message = "Extension preview function '$funcName' is not supported for screenshot wrapper generation.",
+                    ),
+                )
+                return@forEach
+            }
+
+            if (func.typeParameters.isNotEmpty()) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "GENERIC_PREVIEW_UNSUPPORTED",
+                        file = sourceFile.filePath,
+                        line = line,
+                        message = "Generic preview function '$funcName' is not supported for screenshot wrapper generation.",
+                    ),
+                )
+                return@forEach
+            }
+
+            val previewParams = func.parameters.mapIndexedNotNull { idx, param ->
+                val isPreviewParam = param.annotations.any { it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER }
+                if (isPreviewParam) idx to param else null
+            }
+            if (previewParams.size > 1) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "MULTIPLE_PREVIEW_PARAMETERS_UNSUPPORTED",
+                        file = sourceFile.filePath,
+                        line = line,
+                        message = "Preview function '$funcName' declares multiple @PreviewParameter arguments, which is not supported.",
+                    ),
+                )
+                return@forEach
+            }
+
+            val hasUnsupportedRequiredParam = func.parameters.any { param ->
+                val isPreviewParam = param.annotations.any { it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER }
+                !isPreviewParam && !param.hasDefault
+            }
+            if (hasUnsupportedRequiredParam) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "REQUIRED_PARAMETER_UNSUPPORTED",
+                        file = sourceFile.filePath,
+                        line = line,
+                        message = "Preview function '$funcName' has a required non-@PreviewParameter argument and cannot be wrapped.",
+                    ),
+                )
+                return@forEach
+            }
+
+            validFunctions.add(func to previewAnnos)
+        }
+
         if (validFunctions.isNotEmpty()) {
-            val packageName = sourceFile.packageName.asString()
-            val sourceFileName = sourceFile.fileName.removeSuffix(".kt")
             val fileContent = try {
                 File(sourceFile.filePath).readText()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 ""
             }
             val imports = if (fileContent.isNotEmpty()) {
@@ -145,7 +243,7 @@ class ScreenshotProcessor(
                 try {
                     parser.parse(emptySet())
                     parser.imports
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     emptyList()
                 }
             } else {
@@ -154,23 +252,33 @@ class ScreenshotProcessor(
 
             validFunctions.forEach { (func, previewAnnos) ->
                 val functionName = func.simpleName.asString()
+                val line = (func.location as? FileLocation)?.lineNumber ?: 1
                 val extraImports = mutableSetOf<String>()
                 val annoInfos = previewAnnos.map { formatAnnotation(it, extraImports) }
 
-                val previewParameter = func.parameters.find { param ->
-                    param.annotations.any { it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER }
-                }
+                val previewParamPair = func.parameters.mapIndexedNotNull { idx, param ->
+                    val isPreviewParam = param.annotations.any { it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER }
+                    if (isPreviewParam) idx to param else null
+                }.firstOrNull()
 
-                val paramInfo = if (previewParameter != null) {
+                val paramInfo = if (previewParamPair != null) {
+                    val (paramIdx, previewParameter) = previewParamPair
                     val paramName = previewParameter.name!!.asString()
                     val resolvedType = previewParameter.type.resolve()
-                    val paramTypeQName = resolvedType.declaration.qualifiedName?.asString() ?: resolvedType.declaration.simpleName.asString()
-                    if (resolvedType.declaration.qualifiedName != null) {
-                        extraImports.add(resolvedType.declaration.qualifiedName!!.asString())
+                    val paramTypeQName = resolvedType.declaration.qualifiedName?.asString()
+                        ?: resolvedType.declaration.simpleName.asString()
+                    val paramTypeDisplay = formatResolvedType(resolvedType, extraImports)
+                    val annotation = previewParameter.annotations.first {
+                        it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER
                     }
-                    val annotation = previewParameter.annotations.first { it.shortName.asString() == AnnotationNames.PREVIEW_PARAMETER }
                     val annoInfo = formatAnnotation(annotation, extraImports)
-                    KspParameterInfo(paramName, paramTypeQName, annoInfo.fullText)
+                    KspParameterInfo(
+                        name = paramName,
+                        typeQualifiedName = paramTypeQName,
+                        typeDisplay = paramTypeDisplay,
+                        annotationText = annoInfo.fullText,
+                        useNamedArg = paramIdx > 0,
+                    )
                 } else {
                     null
                 }
@@ -180,6 +288,8 @@ class ScreenshotProcessor(
                         name = functionName,
                         packageName = packageName,
                         sourceFileName = sourceFileName,
+                        sourceFilePath = sourceFile.filePath,
+                        line = line,
                         imports = imports + extraImports.toList(),
                         annotations = annoInfos,
                         previewParameter = paramInfo,
@@ -189,6 +299,61 @@ class ScreenshotProcessor(
                 )
             }
         }
+    }
+
+    private fun inspectNestedDeclarations(classDecl: KSClassDeclaration, filePath: String) {
+        classDecl.declarations.filterIsInstance<KSFunctionDeclaration>().forEach { func ->
+            val hasPreview = func.annotations.any { annotation ->
+                val annotationType = annotation.annotationType.resolve().declaration as? KSClassDeclaration
+                annotationType != null && isPreview(annotationType)
+            }
+            val hasComposable = func.annotations.any { annotation ->
+                annotation.annotationType.resolve().declaration.qualifiedName?.asString() == AnnotationImports.COMPOSABLE_FQN ||
+                    annotation.shortName.asString() == AnnotationNames.COMPOSABLE
+            }
+            val hasIgnore = func.annotations.any { annotation ->
+                annotation.annotationType.resolve().declaration.qualifiedName?.asString() == AnnotationImports.IGNORE_PREVIEW
+            }
+            if (hasPreview && hasComposable && !hasIgnore) {
+                diagnostics.add(
+                    Diagnostic(
+                        severity = DiagnosticSeverity.WARNING,
+                        code = "NON_TOP_LEVEL_PREVIEW",
+                        file = filePath,
+                        line = (func.location as? FileLocation)?.lineNumber,
+                        message = "Preview function '${func.simpleName.asString()}' inside '${classDecl.simpleName.asString()}' is not top-level and cannot be wrapped.",
+                    ),
+                )
+            }
+        }
+        classDecl.declarations.filterIsInstance<KSClassDeclaration>().forEach { nested ->
+            inspectNestedDeclarations(nested, filePath)
+        }
+    }
+
+    private fun formatResolvedType(type: KSType, extraImports: MutableSet<String>): String {
+        val decl = type.declaration
+        val qName = decl.qualifiedName?.asString()
+        if (qName != null) {
+            extraImports.add(qName)
+        }
+        val baseShort = if (qName != null) {
+            qName.split('.')
+                .dropWhile { it.firstOrNull()?.isUpperCase() != true }
+                .joinToString(".")
+                .ifEmpty { qName.substringAfterLast('.') }
+        } else {
+            decl.simpleName.asString()
+        }
+        val args = if (type.arguments.isNotEmpty()) {
+            type.arguments.joinToString(", ", prefix = "<", postfix = ">") { arg ->
+                arg.type?.resolve()?.let { formatResolvedType(it, extraImports) } ?: "*"
+            }
+        } else {
+            ""
+        }
+        val nullableSuffix = if (type.isMarkedNullable) "?" else ""
+        return "$baseShort$args$nullableSuffix"
     }
 
     private fun isPreview(declaration: KSClassDeclaration): Boolean {
@@ -212,6 +377,7 @@ class ScreenshotProcessor(
     private fun formatAnnotation(annotation: KSAnnotation, extraImports: MutableSet<String>? = null): KspAnnotationInfo {
         val declaration = annotation.annotationType.resolve().declaration
         val qualifiedName = declaration.qualifiedName?.asString() ?: annotation.shortName.asString()
+        extraImports?.add(qualifiedName)
 
         val defaultArguments = annotation.defaultArguments.associate { it.name?.asString() to it.value }
         val filteredArguments = annotation.arguments.filter { arg ->
@@ -238,11 +404,11 @@ class ScreenshotProcessor(
     private fun formatValue(value: Any?, extraImports: MutableSet<String>? = null): String {
         if (value == null) return "null"
         return when (value) {
-            is String -> "\"${value.replace("\"", "\\\"")}\""
+            is String -> "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
             is Boolean, is Number -> value.toString()
 
-            is com.google.devtools.ksp.symbol.KSType -> {
+            is KSType -> {
                 val decl = value.declaration
                 val qName = decl.qualifiedName?.asString() ?: decl.simpleName.asString()
                 extraImports?.add(qName)
@@ -272,20 +438,24 @@ class ScreenshotProcessor(
 
     private fun writeMetadataFile() {
         val file = environment.createNewFile(
-            dependencies = Dependencies(aggregating = true),
+            dependencies = Dependencies(aggregating = true, *originatingFiles.toTypedArray()),
             packageName = "",
             fileName = "autoshot_metadata",
             extensionName = "txt",
         )
 
-        OutputStreamWriter(file).use { writer ->
+        OutputStreamWriter(file, Charsets.UTF_8).use { writer ->
+            writer.write("# AUTOSHOT_METADATA_V2\n")
+            writer.write("SCANNED_FILES:${originatingFiles.size}\n")
             collectedFunctions.forEach { func ->
                 writer.write("FUNC:${func.name}\n")
                 writer.write("PACKAGE:${func.packageName}\n")
                 writer.write("FILE:${func.sourceFileName}\n")
+                writer.write("SOURCE_PATH:${func.sourceFilePath}\n")
+                writer.write("LINE:${func.line}\n")
                 writer.write("PRIVATE:${func.isPrivate}\n")
                 writer.write("INTERNAL:${func.isInternal}\n")
-                func.imports.forEach { imp ->
+                func.imports.distinct().forEach { imp ->
                     writer.write("IMPORT:$imp\n")
                 }
                 func.annotations.forEach { ann ->
@@ -293,50 +463,25 @@ class ScreenshotProcessor(
                 }
                 if (func.previewParameter != null) {
                     val p = func.previewParameter
-                    writer.write("PARAM:${p.name}|${p.typeQualifiedName}|${p.annotationText}\n")
+                    writer.write("PARAM:${p.name}|${p.typeDisplay}|${p.annotationText}|${p.useNamedArg}\n")
                 }
                 writer.write("ENDFUNC\n")
             }
+            privatePreviewViolations.distinct().forEach { v ->
+                writer.write("PRIVATE_VIOLATION:${v.file}|${v.packageName}|${v.functionName}|${v.line ?: ""}\n")
+            }
+            ignoredPreviews.distinct().forEach { ig ->
+                writer.write("IGNORED:${ig.file}|${ig.packageName}|${ig.functionName}|${ig.line ?: ""}\n")
+            }
+            diagnostics.forEach { d ->
+                val safeMsg = d.message.replace('\n', ' ').replace('\r', ' ')
+                writer.write("DIAG:${d.severity.name}|${d.code}|${d.file.orEmpty()}|${d.line ?: ""}|$safeMsg\n")
+            }
         }
         collectedFunctions.clear()
-    }
-
-    private fun writeViolationReport() {
-        val firstViolationPath = privatePreviewViolations.first().first
-        val moduleRoot = findModuleRoot(firstViolationPath)
-
-        val reportFile = if (moduleRoot != null) {
-            File(moduleRoot, "build/generated/autoshot/visibility_report.txt")
-        } else {
-            File("build/generated/autoshot/visibility_report.txt")
-        }
-
-        reportFile.parentFile.mkdirs()
-
-        val uniqueViolations = if (reportFile.exists()) {
-            reportFile.readLines().filter { it.isNotBlank() }.toMutableSet()
-        } else {
-            mutableSetOf()
-        }
-
-        privatePreviewViolations.forEach { (path, func) ->
-            uniqueViolations.add("$path|$func")
-        }
-
-        reportFile.writeText(uniqueViolations.joinToString("\n"))
-
         privatePreviewViolations.clear()
-    }
-
-    private fun findModuleRoot(filePath: String): File? {
-        var file = File(filePath)
-        while (file.parentFile != null) {
-            if (file.name == "src" && file.isDirectory) {
-                return file.parentFile
-            }
-            file = file.parentFile
-        }
-        return null
+        ignoredPreviews.clear()
+        diagnostics.clear()
     }
 }
 
@@ -364,6 +509,8 @@ class KspFunctionInfo(
     val name: String,
     val packageName: String,
     val sourceFileName: String,
+    val sourceFilePath: String,
+    val line: Int,
     val imports: List<String>,
     val annotations: List<KspAnnotationInfo>,
     val previewParameter: KspParameterInfo?,
@@ -379,5 +526,7 @@ class KspAnnotationInfo(
 class KspParameterInfo(
     val name: String,
     val typeQualifiedName: String,
+    val typeDisplay: String,
     val annotationText: String,
+    val useNamedArg: Boolean = false,
 )
