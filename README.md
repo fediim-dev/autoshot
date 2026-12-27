@@ -7,6 +7,27 @@ AutoShot automates generating, validating, triaging, and reporting screenshot te
 
 ---
 
+## Visual Overview
+
+### Failure Triage & Visual Diff HTML Report
+AutoShot's standalone HTML report embeds Reference, Actual, and Pixel Diff PNGs directly (zero external assets), classifies every outcome (`VISUAL_DIFF`, `MISSING_BASELINE`, `RENDER_ERROR`, `PASS`), collapses long stack traces behind a toggle, and surfaces an explicit `Action` recommendation for CI/AI agents:
+
+![AutoShot HTML Report showing visual diff, collapsed render crash, and missing baseline](docs/images/report-failures.png)
+
+### Passing Validation Run
+Every `test<Variant>ScreenshotTestDefaultTestSuite` execution is automatically finalized by `report<Variant>ScreenshotTestDefaultTestSuite` with live status filters, search, and generation coverage metrics (discovered, ignored `@IgnorePreview`, and skipped `private` previews):
+
+![AutoShot HTML Report passing validation run](docs/images/report-pass.png)
+
+### Rendered Compose Screenshot Test Samples
+AutoShot generates `@PreviewTest` wrappers for `@Preview`, `@PreviewLightDark`, `@PreviewParameter`, custom preview meta-annotations, and `@PreviewWrapper`:
+
+| `@PreviewWrapper` (`SamplePreviewWrapper`) | `@PreviewLightDark` (Light) | `@PreviewLightDark` (Dark) | Pixel Diff Output |
+| :---: | :---: | :---: | :---: |
+| ![PreviewWrapper render](docs/images/sample-preview-wrapper.png) | ![Light theme preview](docs/images/sample-preview-light.png) | ![Dark theme preview](docs/images/sample-preview-dark.png) | ![Pixel diff render](docs/images/sample-visual-diff.png) |
+
+---
+
 ## Dual-Mode Architecture
 
 ### 1. KSP Mode (Default, compiler-integrated)

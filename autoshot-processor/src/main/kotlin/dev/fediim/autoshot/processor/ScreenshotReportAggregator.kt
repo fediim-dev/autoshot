@@ -349,8 +349,9 @@ object ScreenshotReportAggregator {
                         if (isLongErrorMessage(tc.errorMessage, lines)) {
                             appendLine("- **Summary**: `$summary`")
                             appendLine()
+                            val lineLabel = if (lines.size == 1) "1 line" else "${lines.size} lines"
                             appendLine("<details>")
-                            appendLine("<summary>Show full error details (${lines.size} lines)</summary>")
+                            appendLine("<summary>Show full error details ($lineLabel)</summary>")
                             appendLine()
                             appendLine("```text")
                             val capped = lines.take(MAX_MARKDOWN_ERROR_LINES)
@@ -540,9 +541,10 @@ object ScreenshotReportAggregator {
                             val lines = tc.errorMessage.lines()
                             if (isLongErrorMessage(tc.errorMessage, lines)) {
                                 val summary = extractErrorSummary(tc.errorMessage)
+                                val lineLabel = if (lines.size == 1) "1 line" else "${lines.size} lines"
                                 appendLine("            <div class=\"error-summary\">${escapeHtml(summary)}</div>")
                                 appendLine("            <details class=\"error-details\">")
-                                appendLine("              <summary class=\"error-toggle\">Show full error details (${lines.size} lines)</summary>")
+                                appendLine("              <summary class=\"error-toggle\">Show full error details ($lineLabel)</summary>")
                                 appendLine("              <pre class=\"error-trace\">${escapeHtml(tc.errorMessage)}</pre>")
                                 appendLine("            </details>")
                             } else {
@@ -857,6 +859,8 @@ object ScreenshotReportAggregator {
           --error: #7e22ce;
           --error-bg: #f3e8ff;
           --accent: #2563eb;
+          --checker-a: #e2e8f0;
+          --checker-b: #f8fafc;
         }
         @media (prefers-color-scheme: dark) {
           :root {
@@ -874,6 +878,8 @@ object ScreenshotReportAggregator {
             --error: #c084fc;
             --error-bg: #581c87;
             --accent: #60a5fa;
+            --checker-a: #cbd5e1;
+            --checker-b: #e2e8f0;
           }
         }
         * { box-sizing: border-box; }
@@ -927,7 +933,7 @@ object ScreenshotReportAggregator {
         .filter-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
         .search {
           background: var(--surface); color: var(--text); border: 1px solid var(--border);
-          border-radius: 8px; padding: 7px 12px; min-width: 240px; font-size: 0.875rem;
+          border-radius: 8px; padding: 7px 12px; min-width: 280px; font-size: 0.875rem;
         }
         .test-list { display: flex; flex-direction: column; gap: 12px; }
         .test-card {
@@ -957,7 +963,7 @@ object ScreenshotReportAggregator {
         .image-card figcaption { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
         .image-card img {
           max-width: 100%; max-height: 420px; object-fit: contain; border-radius: 4px;
-          cursor: zoom-in; background: repeating-conic-gradient(#cbd5e1 0% 25%, transparent 0% 50%) 50% / 14px 14px;
+          cursor: zoom-in; background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50% / 12px 12px;
         }
         .img-missing { font-size: 0.8rem; color: var(--muted); padding: 24px 8px; word-break: break-all; }
         .error-box {
