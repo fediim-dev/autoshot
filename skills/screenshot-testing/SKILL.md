@@ -95,7 +95,7 @@ When managing screenshot tests autonomously, follow this deterministic loop:
    [plugins]
    android-application = { id = "com.android.application", version.ref = "agp" }
    android-library = { id = "com.android.library", version.ref = "agp" }
-   fediim-autoshot = { id = "dev.fediim.plugin.autoshot", version = "1.0.0-alpha02" }
+   fediim-autoshot = { id = "dev.fediim.plugin.autoshot", version = "1.0.0-beta01" }
    ```
 4. Apply the plugin in the module `build.gradle.kts`:
    ```kotlin

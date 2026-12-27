@@ -123,8 +123,8 @@ class AutoShotConventionPlugin : Plugin<Project> {
         const val DEFAULT_SUITE_NAME = "screenshotTest"
         const val DEFAULT_ENGINE_VERSION = "0.0.1-alpha18"
         const val DEFAULT_COMPOSE_BOM = "androidx.compose:compose-bom:2026.06.01"
-        const val DEFAULT_PROCESSOR = "dev.fediim:autoshot-processor:1.0.0-alpha02"
-        const val DEFAULT_ANNOTATION = "dev.fediim:autoshot-annotation:1.0.0-alpha02"
+        const val DEFAULT_PROCESSOR = "dev.fediim:autoshot-processor:1.0.0-beta01"
+        const val DEFAULT_ANNOTATION = "dev.fediim:autoshot-annotation:1.0.0-beta01"
         const val DEFAULT_VALIDATION_API = "com.android.tools.screenshot:screenshot-validation-api:0.0.1-alpha18"
     }
 }
