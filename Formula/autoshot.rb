@@ -1,8 +1,8 @@
 class Autoshot < Formula
   desc "CLI processor for Android screenshot test automation"
   homepage "https://github.com/fediim-dev/autoshot"
-  url "https://github.com/fediim-dev/autoshot/releases/download/v1.0.0-alpha02/autoshot-processor-1.0.0-alpha02-standalone.jar"
-  sha256 "51a4e49cdbd30d1ccda84b8ef94b68d66e10aa059e12a379bbccb1c0cb8dacaf"
+  url "https://github.com/fediim-dev/autoshot/releases/download/v1.0.0-beta01/autoshot-processor-1.0.0-beta01-standalone.jar"
+  sha256 "fb274cada60a7b15cbf29acd429a2d9dbb2d2f669eade1be2b3e0e1ed2d12b4a"
   license "Apache-2.0"
 
   depends_on "openjdk"
