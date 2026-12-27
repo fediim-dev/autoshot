@@ -23,13 +23,15 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import java.io.File
 
 class AutoshotDocsGfmPlugin : Plugin<Project> {
     override fun apply(target: Project) {
         with(target) {
-            val generateScreenshots = tasks.register("generateScreenshotDocs", GenerateScreenshotMarkdownTask::class.java) {
+            tasks.register("generateScreenshotDocs", GenerateScreenshotMarkdownTask::class.java) {
                 val srcDir = layout.projectDirectory.dir("src")
                 val screenshotFiles = srcDir.asFileTree.matching {
                     include("*/reference/**/*.png")
@@ -47,6 +49,7 @@ abstract class GenerateScreenshotMarkdownTask : DefaultTask() {
     abstract val outputDir: DirectoryProperty
 
     @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val inputFiles: ConfigurableFileCollection
 
     @get:Input
@@ -75,44 +78,50 @@ abstract class GenerateScreenshotMarkdownTask : DefaultTask() {
             }
 
             if (foundReference) {
-                val key = if (pathParts.isEmpty()) "root" else pathParts.last()
+                // Key by full package+class relative path under reference/ to avoid collisions across packages
+                val key = if (pathParts.isEmpty()) "root" else pathParts.joinToString(".")
                 componentScreenshots.computeIfAbsent(key) { mutableListOf() }.add(file)
             }
         }
 
-        val componentFiles = mutableMapOf<String, StringBuilder>()
-        val root = componentFiles.getOrDefault("screenshot-index", StringBuilder())
-        root.append("# Module ${moduleName.get()}\n\n")
-        componentFiles.putIfAbsent("screenshot-index", root)
+        val componentFiles = linkedMapOf<String, StringBuilder>()
+        val root = StringBuilder().apply {
+            append("# Module ${moduleName.get()}\n\n")
+        }
+        componentFiles["screenshot-index"] = root
 
-        componentScreenshots.toSortedMap().forEach { (componentName, screenshots) ->
-            val sb = componentFiles.getOrDefault(componentName, StringBuilder())
-            sb.append("## Screenshot Tests - $componentName\n\n")
+        componentScreenshots.toSortedMap().forEach { (componentKey, screenshots) ->
+            val safeDirName = componentKey.replace('.', '_')
+            val sb = componentFiles.getOrPut(componentKey) { StringBuilder() }
+            sb.append("## Screenshot Tests - $componentKey\n\n")
 
             screenshots.sortedBy { it.name }.forEach { img ->
-                val uniqueImageName = "${img.name}"
-                val destImg = File(File(outDir, componentName), uniqueImageName)
+                val uniqueImageName = img.name
+                val destImg = File(File(outDir, safeDirName), uniqueImageName)
+                destImg.parentFile?.mkdirs()
 
                 img.copyTo(destImg, overwrite = true)
 
                 sb.append("### ${img.nameWithoutExtension}\n")
-                sb.append("![${img.nameWithoutExtension}]($componentName/$uniqueImageName)\n\n")
+                sb.append("![${img.nameWithoutExtension}]($safeDirName/$uniqueImageName)\n\n")
             }
             sb.append("---\n\n")
-            componentFiles.putIfAbsent(componentName, sb)
         }
 
-        componentFiles.keys.forEach {
-            if (it != "screenshot-index") {
-                root.append("[$it](${it.lowercase()}.md)\n\n")
+        componentFiles.keys.forEach { key ->
+            if (key != "screenshot-index") {
+                val safeFileName = key.replace('.', '_').lowercase()
+                root.append("[$key]($safeFileName.md)\n\n")
             }
         }
 
         componentFiles.forEach { (key, value) ->
-            val indexFile = File(outDir, "${key.lowercase()}.md")
-            if (!indexFile.exists()) {
-                indexFile.createNewFile()
+            val fileName = if (key == "screenshot-index") {
+                "screenshot-index.md"
+            } else {
+                "${key.replace('.', '_').lowercase()}.md"
             }
+            val indexFile = File(outDir, fileName)
             indexFile.writeText(value.toString())
         }
     }

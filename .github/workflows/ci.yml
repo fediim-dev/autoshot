@@ -30,4 +30,19 @@ jobs:
         run: ./gradlew publishToMavenLocal :build-logic:autoshot-plugin:publishToMavenLocal
 
       - name: Run Build and Tests
-        run: ./gradlew check
+        run: ./gradlew check :build-logic:autoshot-plugin:test
+
+      - name: Build and Smoke-Test Standalone CLI JAR
+        run: |
+          ./gradlew :autoshot-processor:fatJar --console=plain
+          JAR=$(ls autoshot-processor/build/libs/*-standalone.jar)
+          java -jar "$JAR" --help
+          java -jar "$JAR" --version
+          set +e
+          java -jar "$JAR" --unknown-flag
+          CODE=$?
+          set -e
+          if [ "$CODE" -ne 2 ]; then
+            echo "Expected exit code 2 for unknown flag, got $CODE"
+            exit 1
+          fi

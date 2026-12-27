@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Fediim Open Source Project
+ * Copyright 2026 The Fediim Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,7 +23,12 @@ package dev.fediim.autoshot.processor
  */
 internal object AnnotationImports {
     const val PREVIEW = "androidx.compose.ui.tooling.preview.Preview"
+    const val PREVIEW_LIGHT_DARK = "androidx.compose.ui.tooling.preview.PreviewLightDark"
     const val KMP_PREVIEW = "org.jetbrains.compose.ui.tooling.preview.Preview"
+    const val PREVIEW_WRAPPER = "androidx.compose.ui.tooling.preview.PreviewWrapper"
+    const val KMP_PREVIEW_WRAPPER = "org.jetbrains.compose.ui.tooling.preview.PreviewWrapper"
+    const val COMPOSABLE_FQN = "androidx.compose.runtime.Composable"
+    const val IGNORE_PREVIEW = "dev.fediim.autoshot.annotation.IgnorePreview"
     const val PREVIEW_TEST = "com.android.tools.screenshot"
     const val COMPOSABLE = "androidx.compose.runtime"
 }

@@ -17,59 +17,80 @@
 package dev.fediim.plugin.autoshot
 
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
-import java.io.File
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
 
-abstract class UpdatePreviewVisibilityTask : DefaultTask() {
+/**
+ * Safely converts reported private `@Preview` functions to `internal` using AutoShot's
+ * token-aware `fix-visibility` processor command. Supports dry-run via `-Pautoshot.dryRun=true`.
+ */
+abstract class UpdatePreviewVisibilityTask @Inject constructor(
+    private val execOperations: ExecOperations,
+) : DefaultTask() {
+
     @get:Internal
     abstract val reportFile: RegularFileProperty
+
+    @get:Input
+    abstract val dryRun: Property<Boolean>
+
+    @get:OutputFile
+    abstract val fixReportFile: RegularFileProperty
+
+    @get:Classpath
+    abstract val processorClasspath: ConfigurableFileCollection
 
     @TaskAction
     fun fixVisibility() {
         val file = reportFile.orNull?.asFile
-        if (file == null || !file.exists()) {
-            println("✅ No private previews detected.")
+        val outFile = fixReportFile.get().asFile
+        outFile.parentFile?.mkdirs()
+
+        if (file == null || !file.exists() || file.readText().isBlank()) {
+            outFile.writeText(
+                """
+                {
+                  "schemaVersion": "1.0",
+                  "dryRun": ${dryRun.getOrElse(false)},
+                  "fixedCount": 0,
+                  "alreadyVisibleCount": 0,
+                  "notFoundCount": 0,
+                  "skippedCount": 0,
+                  "modifiedFiles": [],
+                  "actions": []
+                }
+                """.trimIndent(),
+            )
+            logger.lifecycle("AutoShot: No private previews detected.")
             return
         }
 
-        val reportEntries = file.readLines().filter { it.isNotBlank() }.distinct()
-        if (reportEntries.isEmpty()) return
-
-        val filesWithViolations = reportEntries
-            .map { it.split("|") }
-            .groupBy({ it[0] }, { it[1] })
-
-        val fixedCount = fixVisibilityInFiles(filesWithViolations)
-
-        file.delete()
-        println("🎉 Fixed $fixedCount private @Preview functions.")
-    }
-
-    private fun fixVisibilityInFiles(violationsByFile: Map<String, List<String>>): Int {
-        var totalFixed = 0
-        violationsByFile.forEach { (filePath, functionNames) ->
-            val sourceFile = File(filePath)
-            if (sourceFile.exists()) {
-                var content = sourceFile.readText()
-                var isModified = false
-
-                functionNames.forEach { funcName ->
-                    val regex = Regex("""private(\s+fun\s+$funcName)""")
-                    if (regex.containsMatchIn(content)) {
-                        content = regex.replace(content, "internal$1")
-                        isModified = true
-                        totalFixed++
-                    }
-                }
-
-                if (isModified) {
-                    sourceFile.writeText(content)
-                    println("Fixed visibility in: ${sourceFile.name}")
-                }
-            }
+        val argsList = mutableListOf(
+            "fix-visibility",
+            "--report",
+            file.absolutePath,
+            "--out",
+            outFile.absolutePath,
+            "--format",
+            "text",
+        )
+        if (dryRun.getOrElse(false)) {
+            argsList.add("--dry-run")
         }
-        return totalFixed
+
+        execOperations.javaexec {
+            mainClass.set("dev.fediim.autoshot.processor.CliMain")
+            classpath = processorClasspath
+            args = argsList
+        }
+        logger.lifecycle("AutoShot visibility fix report: ${outFile.absolutePath}")
     }
 }

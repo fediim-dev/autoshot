@@ -1,23 +1,42 @@
 # AutoShot
 
-AutoShot provides a set of tools to automate the generation and execution of screenshot tests for Android Compose applications using AGP's native Compose Screenshot Test Suites (`android.testOptions.screenshotTests`):
-1. A compiler-agnostic **CLI Processor** that generates top-level `@PreviewTest` wrappers from Composable previews.
-2. A **KSP Processor** that runs during compilation to discover annotations and output metadata.
-3. A **Gradle Plugin** that configures AGP's screenshot test suite and wires up wrapper generation and copy tasks seamlessly.
+AutoShot automates generating, validating, triaging, and reporting screenshot tests for Android Compose applications using AGP 9.5+'s native Compose Screenshot Test Suites (`android.testOptions.screenshotTests`):
+1. A compiler-agnostic **CLI Processor** with strict exit codes and subcommands (`generate`, `report`, `baseline`, `fix-visibility`).
+2. A **KSP Processor** that runs during compilation and outputs v2 metadata (`autoshot_metadata.txt`) in `finish()` without out-of-band file writes.
+3. A **Gradle Plugin** that configures AGP's screenshot test suite, wires generated wrappers directly into the suite's generated source directory, and automatically produces unified **JSON**, **Markdown**, and **self-contained HTML** reports.
+
+---
+
+## Visual Overview
+
+### Failure Triage & Visual Diff HTML Report
+AutoShot's standalone HTML report embeds Reference, Actual, and Pixel Diff PNGs directly (zero external assets), classifies every outcome (`VISUAL_DIFF`, `MISSING_BASELINE`, `RENDER_ERROR`, `PASS`), collapses long stack traces behind a toggle, and surfaces an explicit `Action` recommendation for CI/AI agents:
+
+![AutoShot HTML Report showing visual diff, collapsed render crash, and missing baseline](docs/images/report-failures.png)
+
+### Passing Validation Run
+Every `test<Variant>ScreenshotTestDefaultTestSuite` execution is automatically finalized by `report<Variant>ScreenshotTestDefaultTestSuite` with live status filters, search, and generation coverage metrics (discovered, ignored `@IgnorePreview`, and skipped `private` previews):
+
+![AutoShot HTML Report passing validation run](docs/images/report-pass.png)
+
+### Rendered Compose Screenshot Test Samples
+AutoShot generates `@PreviewTest` wrappers for `@Preview`, `@PreviewLightDark`, `@PreviewParameter`, custom preview meta-annotations, and `@PreviewWrapper`:
+
+| `@PreviewWrapper` (`SamplePreviewWrapper`) | `@PreviewLightDark` (Light) | `@PreviewLightDark` (Dark) | Pixel Diff Output |
+| :---: | :---: | :---: | :---: |
+| ![PreviewWrapper render](docs/images/sample-preview-wrapper.png) | ![Light theme preview](docs/images/sample-preview-light.png) | ![Dark theme preview](docs/images/sample-preview-dark.png) | ![Pixel diff render](docs/images/sample-visual-diff.png) |
 
 ---
 
 ## Dual-Mode Architecture
 
-AutoShot supports two modes of execution for generating test files:
-
 ### 1. KSP Mode (Default, compiler-integrated)
-* **How it works**: KSP scans code for `@Preview` annotations during compilation and outputs a lightweight metadata file (`autoshot_metadata.txt`). The `generate<VariantName>ScreenshotWrappers` task then reads this metadata to generate the final screenshot test files.
-* **Benefit**: 100% accurate symbol resolution (including wildcard imports and custom annotations declared in external libraries).
+* **How it works**: KSP scans code for `@Preview` and custom meta-annotations during compilation and emits `autoshot_metadata.txt` (including discovered previews, private violations, `@IgnorePreview` entries, and diagnostics). `generate<Variant>ScreenshotWrappers` then reads this metadata to generate top-level `@PreviewTest` wrappers and `generation_report.json`.
+* **Benefit**: 100% accurate symbol resolution (including wildcard imports, type aliases, and custom annotations from external libraries).
 
 ### 2. Standalone Mode (Independent scan)
-* **How it works**: Bypasses the KSP compiler plugin entirely. The `generate<VariantName>ScreenshotWrappers` task scans your raw Kotlin source code files directly using a fast built-in tokenizer/parser.
-* **Benefit**: Rapid execution, zero compiler/KSP overhead, and does not require compile-time AGP dependencies.
+* **How it works**: Set `autoshot { useKsp.set(false) }` (or `-Pautoshot.disableKsp=true`). `generate<Variant>ScreenshotWrappers` scans raw Kotlin source files directly using AutoShot's built-in lexer/parser without touching or disabling other KSP processors (such as Room or Hilt) in the module.
+* **Benefit**: Fast execution with zero KSP overhead for AutoShot.
 
 ---
 
@@ -86,7 +105,7 @@ screenshot-validation-api = { group = "com.android.tools.screenshot", name = "sc
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-fediim-autoshot = { id = "dev.fediim.plugin.autoshot", version = "1.0.0-alpha02" }
+fediim-autoshot = { id = "dev.fediim.plugin.autoshot", version = "1.0.0-beta01" }
 ```
 
 ### 4. Apply the Plugin
@@ -102,117 +121,156 @@ autoshot {
     // Set to false to use Standalone mode (default is true if KSP is on classpath)
     useKsp.set(true)
 
-    // Optional: Fully qualified class names of custom preview annotations to scan for
+    // Optional: Fully qualified class names of custom preview annotations (Standalone mode)
     customAnnotations.set(listOf("com.example.feature.MyCustomPreview"))
 
     // Optional AGP test suite overrides:
     // suiteName.set("screenshotTest")
     // engineVersion.set("0.0.1-alpha18")
-    // targetVariants.set(listOf("debug"))
+    // targetVariants.set(listOf("debug")) // auto-resolves flavorDebug variants when flavors exist
     // imageDifferenceThreshold.set(0.01f)
+
+    // Optional autonomous agent & reporting controls:
+    // strict.set(false)
+    // failOnPrivatePreviews.set(false)
+    // writeToSourceSet.set(false) // default: compiles directly from build/generated/autoshot/<variant>/kotlin
+    // autoRecordMissingBaselines.set(false) // opt-in: promotes ONLY MISSING_BASELINE entries
+    // embedHtmlImages.set("all") // "all" | "failures" | "none"
+    // reportOutputDir.set(layout.buildDirectory.dir("reports/autoshot"))
 }
 ```
 
 ---
 
-## Gradle Tasks
-
-Regardless of which mode you choose, the plugin registers the following tasks:
+## Gradle Tasks & Unified Reports
 
 ### 1. Generate Test Wrappers
 ```bash
-./gradlew generateDebugScreenshotWrappers
+./gradlew :<module>:generateDebugScreenshotWrappers
 ```
-This task is always responsible for generating the Kotlin wrapper files (under `build/generated/autoshot/<variant>/kotlin`) from either the KSP metadata file (KSP mode) or by parsing sources directly (Standalone mode).
+Generates `@PreviewTest` wrappers under `build/generated/autoshot/<variant>/kotlin` (pruning stale AutoShot files automatically), writes `build/reports/autoshot/<variant>/generation_report.json`, and cleanly overwrites `build/generated/autoshot/visibility_report.txt`.
 
-### 2. Copy to Screenshot Test Suite Source Set
-```bash
-./gradlew copyDebugScreenshotTests
-```
-Copies the generated top-level `@PreviewTest` wrappers to `src/<suiteName>/kotlin` (by default `src/screenshotTest/kotlin`) so AGP's screenshot test suite can compile and run them.
+By default (`writeToSourceSet = false`), wrappers are registered directly into AGP's `HostJar` generated source directory so `src/screenshotTest/kotlin` stays clean for hand-written tests. If you prefer checking wrappers into source sets, set `writeToSourceSet.set(true)` or run `./gradlew :<module>:copyDebugScreenshotTests` (which prunes stale AutoShot-marked files while preserving hand-written tests).
 
-### 3. Run Validation Tests (AGP Test Suites)
+### 2. Run Validation & Generate Reports
 ```bash
-# Update reference baselines (goldens into src/screenshotTestDefaultDebug/reference/)
+# Update all reference baselines (goldens into src/screenshotTestDefaultDebug/reference/)
 ./gradlew :<module>:updateDebugScreenshotTestDefaultTestSuite
 
-# Validate screenshots against reference baselines (report in build/reports/tests/)
+# Validate screenshots against reference baselines
 ./gradlew :<module>:testDebugScreenshotTestDefaultTestSuite
 ```
-Task naming follows AGP test suites: `update<Variant><SuiteName><Target>TestSuite` and `test<Variant><SuiteName><Target>TestSuite` (where `<SuiteName>` defaults to `ScreenshotTest` and `<Target>` is `Default`).
+Every validation task is automatically finalized by `report<Variant><Suite><Target>TestSuite` (even when tests fail), generating three unified reports under `build/reports/autoshot/<variant>/<target>/`:
+- **`report.json`**: Machine-readable contract for AI agents and CI (`overallStatus`: `PASS | MISSING_BASELINES_ONLY | VISUAL_REGRESSION | ERROR`, `recommendedAction`: `NONE | RECORD_MISSING_BASELINES | REPORT_TO_USER | FIX_RENDER_ERRORS`, per-test classifications, and generation coverage counts).
+- **`report.md`**: Concise executive Markdown report with summary counts, visual regression links, missing baselines, render errors, and skipped/ignored previews.
+- **`report.html`**: Standalone self-contained HTML report with base64-embedded Reference / Actual / Diff PNGs, status filters, live search, dark/light theme support, and click-to-zoom lightbox.
+
+### 3. Safe Missing-Baseline Recording (Agent-Safe)
+```bash
+# Preview which missing baselines would be recorded without writing files
+./gradlew :<module>:recordMissingDebugScreenshotTestDefaultBaselines -Pautoshot.dryRun=true
+
+# Copy rendered previews ONLY for MISSING_BASELINE entries (strictly refuses VISUAL_DIFF regressions)
+./gradlew :<module>:recordMissingDebugScreenshotTestDefaultBaselines
+```
+
+### 4. Safe Preview Visibility Fix
+```bash
+# Dry-run preview of token-accurate private -> internal changes
+./gradlew :<module>:updatePreviewVisibility -Pautoshot.dryRun=true
+
+# Apply changes and write build/reports/autoshot/visibility_fix_report.json
+./gradlew :<module>:updatePreviewVisibility
+```
 
 ---
 
 ## Direct CLI Usage
 
-If you prefer to bypass the Gradle plugin completely, you can install and use the standalone CLI runner.
-
 ### Installing the CLI
 
 #### Via Homebrew
-You can install the CLI tool using Homebrew:
-
 ```bash
 brew install fediim-dev/autoshot/autoshot
 ```
 
-Or tap the repository first:
-
-```bash
-brew tap fediim-dev/autoshot
-brew install autoshot
-```
-
 #### Via Manual Download
-Alternatively, download the standalone JAR directly from the [releases page](https://github.com/fediim-dev/autoshot/releases) and execute it using Java.
+Download `autoshot-processor-<version>-standalone.jar` from the [releases page](https://github.com/fediim-dev/autoshot/releases) and execute it with `java -jar`.
 
-### Option A: Standalone Mode (Source Scan)
+### Exit Codes
+| Code | Meaning |
+|---:|---|
+| `0` | Success |
+| `2` | CLI usage error, unknown option, missing value, or missing input path |
+| `3` | File read, parse, generation, or I/O error |
+| `4` | Policy violation (`--fail-on-private-previews` or `--strict` with private previews) |
+| `5` | Screenshot validation failures (`report --fail-on-failure`) |
 
-**Using Homebrew command:**
+### Subcommands
+
+#### `generate` (default subcommand)
 ```bash
-autoshot \
+# Standalone source scan
+autoshot generate \
   --sources "src/main/kotlin,src/debug/kotlin" \
   --output "build/generated/autoshot/debug/kotlin" \
   --custom-annotations "com.example.MyCustomPreview" \
-  --visibility-report "build/generated/autoshot/visibility_report.txt"
-```
+  --visibility-report "build/generated/autoshot/visibility_report.txt" \
+  --report "build/reports/autoshot/debug/generation_report.json" \
+  --clean \
+  --format json
 
-**Using raw JAR directly:**
-```bash
-java -cp autoshot-processor.jar dev.fediim.autoshot.processor.CliMain \
-  --sources "src/main/kotlin,src/debug/kotlin" \
-  --output "build/generated/autoshot/debug/kotlin" \
-  --custom-annotations "com.example.MyCustomPreview" \
-  --visibility-report "build/generated/autoshot/visibility_report.txt"
-```
-
-### Option B: Metadata Mode (KSP Metadata Parsing)
-
-**Using Homebrew command:**
-```bash
-autoshot \
+# KSP metadata mode
+autoshot generate \
   --metadata "build/generated/ksp/debug/resources/autoshot_metadata.txt" \
   --output "build/generated/autoshot/debug/kotlin" \
-  --visibility-report "build/generated/autoshot/visibility_report.txt"
+  --visibility-report "build/generated/autoshot/visibility_report.txt" \
+  --report "build/reports/autoshot/debug/generation_report.json" \
+  --clean
 ```
 
-**Using raw JAR directly:**
+#### `report`
 ```bash
-java -cp autoshot-processor.jar dev.fediim.autoshot.processor.CliMain \
-  --metadata "build/generated/ksp/debug/resources/autoshot_metadata.txt" \
-  --output "build/generated/autoshot/debug/kotlin" \
-  --visibility-report "build/generated/autoshot/visibility_report.txt"
+autoshot report \
+  --results-dir "app/build/intermediates/debug/testDebugScreenshotTestDefaultTestSuite/results" \
+  --generation-report "app/build/reports/autoshot/debug/generation_report.json" \
+  --project-root "." \
+  --json-out "app/build/reports/autoshot/debug/default/report.json" \
+  --md-out "app/build/reports/autoshot/debug/default/report.md" \
+  --html-out "app/build/reports/autoshot/debug/default/report.html" \
+  --embed-images all \
+  --fail-on-failure
+```
+
+#### `baseline`
+```bash
+autoshot baseline \
+  --report "app/build/reports/autoshot/debug/default/report.json" \
+  --record-missing \
+  --project-root "." \
+  --dry-run \
+  --out "app/build/reports/autoshot/debug/default/baseline_report.json"
+```
+
+#### `fix-visibility`
+```bash
+autoshot fix-visibility \
+  --report "app/build/generated/autoshot/visibility_report.txt" \
+  --dry-run \
+  --out "app/build/reports/autoshot/visibility_fix_report.json"
 ```
 
 ---
 
 ## Writing Composables for AutoShot
 
-The generator searches for methods annotated with `@Preview` or any meta-annotation (like `@PreviewLightDark`).
+The generator searches for top-level `@Composable` functions annotated with `@Preview` or any meta-annotation (like `@PreviewLightDark` or custom annotations).
 
-### Requirements:
-* **Visibility**: Preview functions must not be `private` so they can be referenced from the generated test wrappers.
-* **Excluding Previews**: To skip generating a test for a preview, either make the preview function `private` or annotate it with `@IgnorePreview`.
+### Requirements
+* **Visibility**: Preview functions must not be `private` so generated wrappers can call them.
+* **Top-level non-generic**: Member functions inside classes/objects, extension functions, generic previews, and previews requiring non-`@PreviewParameter` arguments without defaults are skipped with structured diagnostics.
+* **`@PreviewWrapper`**: Preserved automatically (along with its `PreviewWrapperProvider` import) in both KSP and Standalone modes when combined with `@Preview` / `@PreviewLightDark` / custom preview annotations.
+* **Excluding Previews**: Make the preview `private` or annotate it with `@IgnorePreview`.
 
 ```kotlin
 @Composable
@@ -229,24 +287,13 @@ fun MyWidgetIgnoredPreview() {
     MyWidget()
 }
 
-// Ignored because it is private
+// Excluded and reported in visibility_report.txt / generation_report.json
 @Composable
 @Preview
 private fun MyWidgetPrivatePreview() {
     MyWidget()
 }
 ```
-
----
-
-## Utilities
-
-### Fix Preview Visibility
-If you have private previews that you want to include in screenshot testing, run:
-```bash
-./gradlew updatePreviewVisibility
-```
-This task reads the visibility report and automatically changes the visibility of your private preview functions to `internal` in your source files.
 
 ---
 
@@ -271,6 +318,6 @@ make publish-local
 - **Releases (`.github/workflows/publish-release.yml`)**: Triggered on `v<VERSION_NAME>` tags (or `workflow_dispatch`). Verifies formatting, tests, and POM metadata, then publishes signed releases to **Maven Central** (gated by the `maven-central` GitHub environment), mirrors to **GitHub Packages**, creates the GitHub Release, and updates `Formula/autoshot.rb`.
 - **Snapshots (`.github/workflows/publish-snapshot.yml`)**: Manual `workflow_dispatch` on `main` when `VERSION_NAME` ends in `-SNAPSHOT`. Publishes unsigned snapshots to **GitHub Packages**.
 
-Configure the following secrets in the `maven-central` GitHub environment (same convention as `anysdui-kmp`):
+Configure the following secrets in the `maven-central` GitHub environment:
 - `MAVEN_CENTRAL_USERNAME` / `MAVEN_CENTRAL_PASSWORD`
 - `SIGNING_IN_MEMORY_KEY` / `SIGNING_IN_MEMORY_KEY_PASSWORD` / `SIGNING_IN_MEMORY_KEY_ID` (optional)

@@ -23,6 +23,7 @@ enum class TokenType {
     FUN,
     IDENTIFIER,
     MODIFIER,
+    DOT,
     LPAREN,
     RPAREN,
     LBRACE,
@@ -30,10 +31,17 @@ enum class TokenType {
     OTHER,
 }
 
-data class Token(val type: TokenType, val text: String)
+data class Token(
+    val type: TokenType,
+    val text: String,
+    val startOffset: Int = 0,
+    val endOffset: Int = 0,
+    val line: Int = 1,
+)
 
 class KotlinLexer(private val content: String) {
     private var index = 0
+    private var line = 1
 
     fun tokenize(): List<Token> {
         val tokens = mutableListOf<Token>()
@@ -41,160 +49,241 @@ class KotlinLexer(private val content: String) {
             val char = content[index]
             when {
                 char.isWhitespace() -> {
-                    index++
+                    advance()
                 }
 
                 char == '/' && peek() == '/' -> {
-                    // Line comment, skip to end of line
-                    index += 2
+                    advance(2)
                     while (index < content.length && content[index] != '\n') {
-                        index++
+                        advance()
                     }
                 }
 
                 char == '/' && peek() == '*' -> {
-                    // Block comment, skip to */
-                    index += 2
-                    while (index < content.length && !(content[index] == '*' && peek() == '/')) {
-                        index++
+                    advance(2)
+                    var depth = 1
+                    while (index < content.length && depth > 0) {
+                        if (content[index] == '/' && peek() == '*') {
+                            depth++
+                            advance(2)
+                        } else if (content[index] == '*' && peek() == '/') {
+                            depth--
+                            advance(2)
+                        } else {
+                            advance()
+                        }
                     }
-                    if (index < content.length) index += 2 // skip */
                 }
 
                 char == '"' -> {
-                    // String literal
                     val start = index
-                    if (peek(1) == '"' && peek(2) == '"') {
-                        // Triple-quoted string
-                        index += 3
-                        while (index < content.length && !(content[index] == '"' && peek(1) == '"' && peek(2) == '"')) {
-                            index++
-                        }
-                        if (index < content.length) index += 3
-                    } else {
-                        // Single-quoted string
-                        index++
-                        while (index < content.length && content[index] != '"') {
-                            if (content[index] == '\\') index++ // skip escaped char
-                            index++
-                        }
-                        if (index < content.length) index++ // skip close quote
-                    }
-                    tokens.add(Token(TokenType.OTHER, content.substring(start, index)))
+                    val startLine = line
+                    consumeStringLiteral()
+                    tokens.add(Token(TokenType.OTHER, content.substring(start, index), start, index, startLine))
                 }
 
                 char == '\'' -> {
-                    // Char literal
                     val start = index
-                    index++
-                    while (index < content.length && content[index] != '\'') {
-                        if (content[index] == '\\') index++
-                        index++
-                    }
-                    if (index < content.length) index++
-                    tokens.add(Token(TokenType.OTHER, content.substring(start, index)))
+                    val startLine = line
+                    consumeCharLiteral()
+                    tokens.add(Token(TokenType.OTHER, content.substring(start, index), start, index, startLine))
                 }
 
                 char == '@' -> {
-                    // Annotation
-                    index++
-                    val annotationNameStart = index
-                    while (index < content.length && (content[index].isLetterOrDigit() || content[index] == '_' || content[index] == '.')) {
-                        index++
-                    }
-                    val annotationName = content.substring(annotationNameStart, index)
-                    var args = ""
-                    skipWhitespace()
-                    if (index < content.length && content[index] == '(') {
-                        val argsStart = index
-                        index++
-                        var parenCount = 1
-                        while (index < content.length && parenCount > 0) {
-                            val c = content[index]
-                            when (c) {
-                                '(' -> {
-                                    parenCount++
-                                    index++
-                                }
-
-                                ')' -> {
-                                    parenCount--
-                                    index++
-                                }
-
-                                '"' -> {
-                                    if (peek(1) == '"' && peek(2) == '"') {
-                                        index += 3
-                                        while (index < content.length && !(content[index] == '"' && peek(1) == '"' && peek(2) == '"')) {
-                                            index++
-                                        }
-                                        if (index < content.length) index += 3
-                                    } else {
-                                        index++
-                                        while (index < content.length && content[index] != '"') {
-                                            if (content[index] == '\\') index++
-                                            index++
-                                        }
-                                        if (index < content.length) index++
-                                    }
-                                }
-
-                                else -> {
-                                    index++
-                                }
+                    val start = index
+                    val startLine = line
+                    val isLabelSuffix = start > 0 && (
+                        content[start - 1].isLetterOrDigit() ||
+                            content[start - 1] == '_' ||
+                            content[start - 1] == ')' ||
+                            content[start - 1] == ']'
+                        )
+                    if (isLabelSuffix || !isIdentifierStart(peek())) {
+                        advance()
+                        tokens.add(Token(TokenType.OTHER, "@", start, index, startLine))
+                    } else {
+                        advance() // skip @
+                        val annotationNameStart = index
+                        while (index < content.length && (isIdentifierPart(content[index]) || content[index] == '.')) {
+                            advance()
+                        }
+                        if (index < content.length && content[index] == ':') {
+                            advance()
+                            while (index < content.length && (isIdentifierPart(content[index]) || content[index] == '.')) {
+                                advance()
                             }
                         }
-                        args = content.substring(argsStart, index)
+                        val annotationName = content.substring(annotationNameStart, index)
+                        var args = ""
+                        val savedIndex = index
+                        val savedLine = line
+                        skipWhitespace()
+                        if (index < content.length && content[index] == '(') {
+                            val argsStart = index
+                            advance()
+                            var parenCount = 1
+                            while (index < content.length && parenCount > 0) {
+                                val c = content[index]
+                                when {
+                                    c == '(' -> {
+                                        parenCount++
+                                        advance()
+                                    }
+
+                                    c == ')' -> {
+                                        parenCount--
+                                        advance()
+                                    }
+
+                                    c == '"' -> consumeStringLiteral()
+
+                                    c == '\'' -> consumeCharLiteral()
+
+                                    c == '/' && peek() == '/' -> {
+                                        advance(2)
+                                        while (index < content.length && content[index] != '\n') {
+                                            advance()
+                                        }
+                                    }
+
+                                    c == '/' && peek() == '*' -> {
+                                        advance(2)
+                                        var depth = 1
+                                        while (index < content.length && depth > 0) {
+                                            if (content[index] == '/' && peek() == '*') {
+                                                depth++
+                                                advance(2)
+                                            } else if (content[index] == '*' && peek() == '/') {
+                                                depth--
+                                                advance(2)
+                                            } else {
+                                                advance()
+                                            }
+                                        }
+                                    }
+
+                                    else -> advance()
+                                }
+                            }
+                            args = content.substring(argsStart, index)
+                        } else {
+                            index = savedIndex
+                            line = savedLine
+                        }
+                        tokens.add(Token(TokenType.ANNOTATION, "@$annotationName$args", start, index, startLine))
                     }
-                    tokens.add(Token(TokenType.ANNOTATION, "@$annotationName$args"))
+                }
+
+                char == '.' -> {
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.DOT, ".", start, index, startLine))
                 }
 
                 char == '(' -> {
-                    tokens.add(Token(TokenType.LPAREN, "("))
-                    index++
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.LPAREN, "(", start, index, startLine))
                 }
 
                 char == ')' -> {
-                    tokens.add(Token(TokenType.RPAREN, ")"))
-                    index++
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.RPAREN, ")", start, index, startLine))
                 }
 
                 char == '{' -> {
-                    tokens.add(Token(TokenType.LBRACE, "{"))
-                    index++
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.LBRACE, "{", start, index, startLine))
                 }
 
                 char == '}' -> {
-                    tokens.add(Token(TokenType.RBRACE, "}"))
-                    index++
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.RBRACE, "}", start, index, startLine))
                 }
 
                 isIdentifierStart(char) -> {
                     val start = index
-                    while (index < content.length && (isIdentifierPart(content[index]) || content[index] == '.')) {
-                        index++
+                    val startLine = line
+                    while (index < content.length && isIdentifierPart(content[index])) {
+                        advance()
                     }
                     val word = content.substring(start, index)
                     val type = when (word) {
                         "package" -> TokenType.PACKAGE
                         "import" -> TokenType.IMPORT
                         "fun" -> TokenType.FUN
-                        "private", "internal", "public", "protected", "inline", "suspend", "open", "override", "final", "abstract", "expect", "actual" -> TokenType.MODIFIER
+                        in MODIFIERS -> TokenType.MODIFIER
                         else -> TokenType.IDENTIFIER
                     }
-                    tokens.add(Token(type, word))
+                    tokens.add(Token(type, word, start, index, startLine))
                 }
 
                 else -> {
-                    tokens.add(Token(TokenType.OTHER, char.toString()))
-                    index++
+                    val start = index
+                    val startLine = line
+                    advance()
+                    tokens.add(Token(TokenType.OTHER, char.toString(), start, index, startLine))
                 }
             }
         }
         return tokens
     }
 
+    private fun consumeStringLiteral() {
+        if (peek(1) == '"' && peek(2) == '"') {
+            advance(3)
+            while (index < content.length && !(content[index] == '"' && peek(1) == '"' && peek(2) == '"')) {
+                advance()
+            }
+            if (index < content.length) advance(3)
+        } else {
+            advance()
+            while (index < content.length && content[index] != '"') {
+                if (content[index] == '\\') {
+                    advance()
+                }
+                if (index < content.length) {
+                    advance()
+                }
+            }
+            if (index < content.length) advance()
+        }
+    }
+
+    private fun consumeCharLiteral() {
+        advance()
+        while (index < content.length && content[index] != '\'') {
+            if (content[index] == '\\') {
+                advance()
+            }
+            if (index < content.length) {
+                advance()
+            }
+        }
+        if (index < content.length) advance()
+    }
+
+    private fun advance(count: Int = 1) {
+        repeat(count) {
+            if (index < content.length) {
+                if (content[index] == '\n') {
+                    line++
+                }
+                index++
+            }
+        }
+    }
+
     private fun isIdentifierStart(c: Char) = c == '_' || c.isLetter()
+
     private fun isIdentifierPart(c: Char) = c == '_' || c.isLetterOrDigit()
 
     private fun peek(offset: Int = 1): Char {
@@ -203,7 +292,28 @@ class KotlinLexer(private val content: String) {
 
     private fun skipWhitespace() {
         while (index < content.length && content[index].isWhitespace()) {
-            index++
+            advance()
         }
+    }
+
+    private companion object {
+        val MODIFIERS = setOf(
+            "private",
+            "internal",
+            "public",
+            "protected",
+            "inline",
+            "suspend",
+            "open",
+            "override",
+            "final",
+            "abstract",
+            "expect",
+            "actual",
+            "operator",
+            "infix",
+            "tailrec",
+            "external",
+        )
     }
 }

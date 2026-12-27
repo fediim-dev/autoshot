@@ -402,7 +402,8 @@ class StandaloneParserGeneratorTest {
         val func = parser.previewFunctions[0]
         assertEquals("KmpPreview", func.name)
         assertNotNull(func.previewParameter)
-        assertEquals("param", func.previewParameter!!.name)
-        assertEquals("String", func.previewParameter!!.type)
+        val param = requireNotNull(func.previewParameter)
+        assertEquals("param", param.name)
+        assertEquals("String", param.type)
     }
 }
