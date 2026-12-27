@@ -248,6 +248,7 @@ The generator searches for top-level `@Composable` functions annotated with `@Pr
 ### Requirements
 * **Visibility**: Preview functions must not be `private` so generated wrappers can call them.
 * **Top-level non-generic**: Member functions inside classes/objects, extension functions, generic previews, and previews requiring non-`@PreviewParameter` arguments without defaults are skipped with structured diagnostics.
+* **`@PreviewWrapper`**: Preserved automatically (along with its `PreviewWrapperProvider` import) in both KSP and Standalone modes when combined with `@Preview` / `@PreviewLightDark` / custom preview annotations.
 * **Excluding Previews**: Make the preview `private` or annotate it with `@IgnorePreview`.
 
 ```kotlin

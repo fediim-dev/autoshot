@@ -155,4 +155,51 @@ class KotlinParserEdgeCasesTest {
         assertEquals(1, parser.ignoredPreviews.size)
         assertEquals("ExplicitlyIgnored", parser.ignoredPreviews[0].functionName)
     }
+
+    @Test
+    fun `preserves PreviewWrapper annotation and ignores standalone PreviewWrapper without Preview`() {
+        val content = """
+            package com.example.wrapper
+
+            import androidx.compose.runtime.Composable
+            import androidx.compose.ui.tooling.preview.Preview
+            import androidx.compose.ui.tooling.preview.PreviewWrapper
+            import com.example.theme.ThemeWrapper
+
+            @Preview
+            @PreviewWrapper(ThemeWrapper::class)
+            @Composable
+            fun WrappedPreview() {}
+
+            @PreviewWrapper(ThemeWrapper::class)
+            @Composable
+            fun NotAPreview() {}
+        """.trimIndent()
+
+        val parser = KotlinParser(content, "Wrapper.kt")
+        parser.parse(emptySet())
+
+        assertEquals(1, parser.previewFunctions.size)
+        val fn = parser.previewFunctions[0]
+        assertEquals("WrappedPreview", fn.name)
+        assertEquals(2, fn.previewAnnotations.size)
+        assertTrue(fn.previewAnnotations.any { it.fullText == "@PreviewWrapper(ThemeWrapper::class)" })
+
+        val outDir = java.nio.file.Files.createTempDirectory("autoshot-wrapper-test").toFile()
+        try {
+            val generated = Generator.generate(
+                packageName = parser.packageName,
+                sourceFileName = "Wrapper",
+                imports = parser.imports,
+                previewFunctions = parser.previewFunctions,
+                outputDir = outDir,
+            )
+            val text = generated.readText()
+            assertTrue(text.contains("import androidx.compose.ui.tooling.preview.PreviewWrapper"))
+            assertTrue(text.contains("import com.example.theme.ThemeWrapper"))
+            assertTrue(text.contains("@PreviewWrapper(ThemeWrapper::class)"))
+        } finally {
+            outDir.deleteRecursively()
+        }
+    }
 }

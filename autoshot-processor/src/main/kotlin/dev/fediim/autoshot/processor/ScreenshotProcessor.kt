@@ -229,7 +229,12 @@ class ScreenshotProcessor(
                 return@forEach
             }
 
-            validFunctions.add(func to previewAnnos)
+            val wrapperAnnos = func.annotations.filter { annotation ->
+                val qName = annotation.annotationType.resolve().declaration.qualifiedName?.asString()
+                qName == AnnotationImports.PREVIEW_WRAPPER || qName == AnnotationImports.KMP_PREVIEW_WRAPPER
+            }.toList()
+
+            validFunctions.add(func to (previewAnnos + wrapperAnnos))
         }
 
         if (validFunctions.isNotEmpty()) {

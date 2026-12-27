@@ -120,10 +120,11 @@ class ScreenshotProcessorTest {
         }
 
         val previewAnno = mockAnnotation("Preview", AnnotationImports.PREVIEW)
+        val wrapperAnno = mockAnnotation("PreviewWrapper", AnnotationImports.PREVIEW_WRAPPER)
         val composableAnno = mockAnnotation("Composable", AnnotationImports.COMPOSABLE_FQN)
         val ignoreAnno = mockAnnotation("IgnorePreview", AnnotationImports.IGNORE_PREVIEW)
 
-        val publicFn = mockFunction("PublicPreview", 10, emptySet(), listOf(previewAnno, composableAnno))
+        val publicFn = mockFunction("PublicPreview", 10, emptySet(), listOf(previewAnno, wrapperAnno, composableAnno))
         val privateFn = mockFunction("SecretPreview", 20, setOf(Modifier.PRIVATE), listOf(previewAnno, composableAnno))
         val ignoredPrivateFn = mockFunction(
             "IgnoredPrivatePreview",
@@ -171,6 +172,7 @@ class ScreenshotProcessorTest {
         val metadata = env.output.toString("UTF-8")
         assertTrue(metadata.contains("# AUTOSHOT_METADATA_V2"))
         assertTrue(metadata.contains("FUNC:PublicPreview"))
+        assertTrue(metadata.contains("ANNO:androidx.compose.ui.tooling.preview.PreviewWrapper|@PreviewWrapper"))
         assertTrue(metadata.contains("PRIVATE_VIOLATION:${srcFile.absolutePath}|com.example|SecretPreview|20"))
         assertFalse("Private + @IgnorePreview should be ignored, not a violation", metadata.contains("PRIVATE_VIOLATION:${srcFile.absolutePath}|com.example|IgnoredPrivatePreview"))
         assertTrue(metadata.contains("IGNORED:${srcFile.absolutePath}|com.example|IgnoredPrivatePreview|30"))

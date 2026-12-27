@@ -239,6 +239,9 @@ class KotlinParser(private val content: String, private val filePath: String) {
                         val previewAnnos = annos.filter { ann ->
                             isPreviewAnnotationName(ann.name, knownPreviewAnnotations)
                         }
+                        val wrapperAnnos = annos.filter { ann ->
+                            isPreviewWrapperAnnotation(ann.name)
+                        }
                         val hasIgnore = annos.any { isIgnorePreviewAnnotation(it.name) }
 
                         if (hasComposable && previewAnnos.isNotEmpty()) {
@@ -316,7 +319,7 @@ class KotlinParser(private val content: String, private val filePath: String) {
                                             filePath = filePath,
                                             isPrivate = isPrivate,
                                             isInternal = isInternal,
-                                            previewAnnotations = previewAnnos,
+                                            previewAnnotations = previewAnnos + wrapperAnnos,
                                             previewParameter = paramResult.previewParameter,
                                             line = funLine,
                                             privateModifierStartOffset = privateMod?.startOffset,
@@ -536,6 +539,24 @@ class KotlinParser(private val content: String, private val filePath: String) {
             return resolved == AnnotationImports.IGNORE_PREVIEW
         }
         return name == "IgnorePreview" || name.endsWith(".IgnorePreview")
+    }
+
+    private fun isPreviewWrapperAnnotation(name: String): Boolean {
+        val resolved = resolveExplicitOrAlias(name)
+        if (resolved != null) {
+            return resolved == AnnotationImports.PREVIEW_WRAPPER ||
+                resolved == AnnotationImports.KMP_PREVIEW_WRAPPER
+        }
+        val wildcardMatches = imports.filter { it.endsWith(".*") }
+        for (wildcardMatch in wildcardMatches) {
+            val possibleQName = wildcardMatch.removeSuffix("*") + name
+            if (possibleQName == AnnotationImports.PREVIEW_WRAPPER ||
+                possibleQName == AnnotationImports.KMP_PREVIEW_WRAPPER
+            ) {
+                return true
+            }
+        }
+        return name == AnnotationNames.PREVIEW_WRAPPER
     }
 
     private fun isPreviewAnnotationName(name: String, knownPreviewAnnotations: Set<String>): Boolean {
