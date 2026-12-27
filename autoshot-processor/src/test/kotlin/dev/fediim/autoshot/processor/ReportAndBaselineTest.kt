@@ -109,7 +109,12 @@ class ReportAndBaselineTest {
                 <properties>
                   <property name="PreviewScreenshot.methodName" value="TestRenderBoom"/>
                 </properties>
-                <error type="com.android.tools.screenshot.ScreenshotRenderException" message="Screenshot rendering failed: NPE"/>
+                <error type="com.android.tools.screenshot.ScreenshotRenderException" message="Screenshot rendering failed: NPE">Screenshot rendering failed: NPE
+                Render Problems:
+                - View layout failed
+                java.lang.NullPointerException: boom
+                    at com.example.Sample.Render(Sample.kt:12)
+                    at com.example.Sample.Main(Sample.kt:42)</error>
               </testcase>
             </testsuite>
             """.trimIndent(),
@@ -178,12 +183,18 @@ class ReportAndBaselineTest {
         assertTrue(md.contains("## Visual Regressions (1)"))
         assertTrue(md.contains("## Missing Baselines (1)"))
         assertTrue(md.contains("## Render & Execution Errors (1)"))
+        assertTrue(md.contains("<details>"))
+        assertTrue(md.contains("Show full error details (6 lines)"))
         assertTrue(md.contains("IgnoredPreview"))
 
         val html = htmlOut.readText()
         assertTrue(html.contains("<!DOCTYPE html>"))
         assertTrue(html.contains("data:image/png;base64,"))
         assertTrue(html.contains("data-filter=\"VISUAL_DIFF\""))
+        assertTrue(html.contains("<div class=\"error-summary\">Screenshot rendering failed: NPE</div>"))
+        assertTrue(html.contains("<details class=\"error-details\">"))
+        assertTrue(html.contains("Show full error details (6 lines)"))
+        assertFalse(html.contains("<details class=\"error-details\" open>"))
         assertFalse(html.contains("<script>alert(1)</script>"))
         assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
 

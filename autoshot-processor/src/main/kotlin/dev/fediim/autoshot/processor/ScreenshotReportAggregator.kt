@@ -344,10 +344,28 @@ object ScreenshotReportAggregator {
                         appendLine("- **Exception**: `${tc.failureType}`")
                     }
                     if (!tc.errorMessage.isNullOrBlank()) {
-                        val excerpt = tc.errorMessage.lines().take(12).joinToString("\n")
-                        appendLine("```text")
-                        appendLine(excerpt)
-                        appendLine("```")
+                        val lines = tc.errorMessage.lines()
+                        val summary = extractErrorSummary(tc.errorMessage)
+                        if (isLongErrorMessage(tc.errorMessage, lines)) {
+                            appendLine("- **Summary**: `$summary`")
+                            appendLine()
+                            appendLine("<details>")
+                            appendLine("<summary>Show full error details (${lines.size} lines)</summary>")
+                            appendLine()
+                            appendLine("```text")
+                            val capped = lines.take(MAX_MARKDOWN_ERROR_LINES)
+                            appendLine(capped.joinToString("\n"))
+                            if (lines.size > MAX_MARKDOWN_ERROR_LINES) {
+                                appendLine("... (${lines.size - MAX_MARKDOWN_ERROR_LINES} more lines truncated)")
+                            }
+                            appendLine("```")
+                            appendLine()
+                            appendLine("</details>")
+                        } else {
+                            appendLine("```text")
+                            appendLine(tc.errorMessage)
+                            appendLine("```")
+                        }
                     }
                     appendLine()
                 }
@@ -519,7 +537,17 @@ object ScreenshotReportAggregator {
                             appendLine("            <div class=\"error-type\">${escapeHtml(tc.failureType)}</div>")
                         }
                         if (!tc.errorMessage.isNullOrBlank()) {
-                            appendLine("            <pre>${escapeHtml(tc.errorMessage)}</pre>")
+                            val lines = tc.errorMessage.lines()
+                            if (isLongErrorMessage(tc.errorMessage, lines)) {
+                                val summary = extractErrorSummary(tc.errorMessage)
+                                appendLine("            <div class=\"error-summary\">${escapeHtml(summary)}</div>")
+                                appendLine("            <details class=\"error-details\">")
+                                appendLine("              <summary class=\"error-toggle\">Show full error details (${lines.size} lines)</summary>")
+                                appendLine("              <pre class=\"error-trace\">${escapeHtml(tc.errorMessage)}</pre>")
+                                appendLine("            </details>")
+                            } else {
+                                appendLine("            <pre class=\"error-trace\">${escapeHtml(tc.errorMessage)}</pre>")
+                            }
                         }
                         appendLine("          </div>")
                     }
@@ -779,6 +807,22 @@ object ScreenshotReportAggregator {
         ScreenshotTestStatus.PASS -> 6
     }
 
+    private fun isLongErrorMessage(message: String, lines: List<String> = message.lines()): Boolean {
+        return lines.size > LONG_ERROR_LINE_THRESHOLD || message.length > LONG_ERROR_CHAR_THRESHOLD
+    }
+
+    private fun extractErrorSummary(message: String): String {
+        val firstLine = message.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+        return if (firstLine.length > MAX_SUMMARY_LENGTH) {
+            firstLine.take(MAX_SUMMARY_LENGTH - 1) + "…"
+        } else {
+            firstLine
+        }
+    }
+
     private fun escapeHtml(input: String): String = buildString(input.length) {
         for (ch in input) {
             when (ch) {
@@ -791,6 +835,11 @@ object ScreenshotReportAggregator {
             }
         }
     }
+
+    private const val LONG_ERROR_LINE_THRESHOLD: Int = 3
+    private const val LONG_ERROR_CHAR_THRESHOLD: Int = 240
+    private const val MAX_SUMMARY_LENGTH: Int = 180
+    private const val MAX_MARKDOWN_ERROR_LINES: Int = 120
 
     private val HTML_STYLES = """
         :root {
@@ -916,7 +965,18 @@ object ScreenshotReportAggregator {
           border-radius: 8px; padding: 12px;
         }
         .error-type { font-weight: 700; color: var(--error); margin-bottom: 6px; font-family: ui-monospace, monospace; font-size: 0.85rem; }
-        .error-box pre { margin: 0; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-word; }
+        .error-summary { font-size: 0.85rem; margin-bottom: 8px; font-family: ui-monospace, SFMono-Regular, monospace; word-break: break-word; }
+        .error-details { margin-top: 4px; }
+        .error-toggle {
+          display: inline-block; cursor: pointer; font-size: 0.8rem; font-weight: 600;
+          color: var(--accent); user-select: none;
+        }
+        .error-toggle:hover { text-decoration: underline; }
+        .error-box pre, .error-trace {
+          margin: 8px 0 0; overflow: auto; max-height: 360px; padding: 10px;
+          background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+          font-size: 0.8rem; white-space: pre-wrap; word-break: break-word;
+        }
         .inventory { margin-top: 32px; }
         .inventory table {
           width: 100%; border-collapse: collapse; background: var(--surface);
