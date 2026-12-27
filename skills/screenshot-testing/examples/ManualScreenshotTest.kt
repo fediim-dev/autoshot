@@ -34,6 +34,6 @@ import dev.fediim.autoshot.example.MyWidgetPreview
 @PreviewTest
 @Composable
 @Preview(name = "Light Mode")
-fun testMyWidgetPreview() {
+fun TestMyWidgetPreview() {
     MyWidgetPreview()
 }

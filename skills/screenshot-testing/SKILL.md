@@ -15,26 +15,68 @@ In KSP mode, AutoShot automatically scans the source files during compilation fo
 
 ### Gradle Setup
 Ensure the following configurations exist:
-1. `gradle.properties` enables AGP screenshot test suites:
+1. `settings.gradle.kts` adds Fediim Maven (`https://maven.fediim.dev/releases`, public read, no credentials required):
+   ```kotlin
+   pluginManagement {
+       repositories {
+           maven("https://maven.fediim.dev/releases") {
+               content {
+                   includeGroup("dev.fediim")
+                   includeGroup("dev.fediim.plugin.autoshot")
+               }
+           }
+           google()
+           mavenCentral()
+           gradlePluginPortal()
+       }
+   }
+
+   dependencyResolutionManagement {
+       repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+       repositories {
+           maven("https://maven.fediim.dev/releases") {
+               content { includeGroup("dev.fediim") }
+           }
+           google()
+           mavenCentral()
+       }
+   }
+   ```
+2. `gradle.properties` enables AGP screenshot test suites:
    ```properties
    android.experimental.enableScreenshotTest=true
    android.experimental.testSuiteSupport=true
    ```
-2. `libs.versions.toml` contains AGP 9.5+ and AutoShot (no standalone `com.android.compose.screenshot` plugin is needed):
+3. `libs.versions.toml` contains AGP 9.5+ and AutoShot (no standalone `com.android.compose.screenshot` plugin is needed):
    ```toml
+   [versions]
+   agp = "9.5.3"
+   screenshot = "0.0.1-alpha18"
+   screenshot-validation-api = "0.0.1-alpha18"
+
+   [libraries]
+   screenshot-validation-api = { group = "com.android.tools.screenshot", name = "screenshot-validation-api", version.ref = "screenshot-validation-api" }
+
    [plugins]
+   android-application = { id = "com.android.application", version.ref = "agp" }
+   android-library = { id = "com.android.library", version.ref = "agp" }
    fediim-autoshot = { id = "dev.fediim.plugin.autoshot", version = "1.0.0-alpha02" }
    ```
-3. The plugin is applied to the module-level `build.gradle.kts`:
+4. The plugin is applied to the module-level `build.gradle.kts`:
    ```kotlin
    plugins {
+       alias(libs.plugins.android.application) // or android.library
        alias(libs.plugins.fediim.autoshot)
    }
    ```
-4. KSP and optional suite settings are configured:
+5. KSP (default) or Standalone mode and optional suite settings are configured:
    ```kotlin
    autoshot {
+       // Set to false to scan raw Kotlin sources without KSP
        useKsp.set(true)
+       // Optional: custom preview annotations to scan for
+       // customAnnotations.set(listOf("com.example.feature.MyCustomPreview"))
+       // Optional AGP test suite settings:
        // suiteName.set("screenshotTest")
        // engineVersion.set("0.0.1-alpha18")
        // targetVariants.set(listOf("debug"))
@@ -42,13 +84,18 @@ Ensure the following configurations exist:
    }
    ```
 
+### Preview Rules
+- Previews must not be `private` so generated wrappers can call them.
+- To exclude a preview, make it `private` or annotate it with `@dev.fediim.autoshot.annotation.IgnorePreview`.
+- To convert reported private previews to `internal`, run `./gradlew updatePreviewVisibility`.
+
 ### Execution Steps
 To generate test wrappers and run them:
 1. Run the wrapper generation task:
    ```bash
    ./gradlew generateDebugScreenshotWrappers
    ```
-2. Copy the generated files to the screenshot test source set:
+2. Copy the generated files to the screenshot test source set (also runs automatically before suite compilation):
    ```bash
    ./gradlew copyDebugScreenshotTests
    ```
@@ -60,18 +107,34 @@ To generate test wrappers and run them:
 
 When you want to scan source code without compiler overhead or compile-time dependencies, use the standalone CLI tool.
 
+### Installation / Build Options
+- **Homebrew:**
+  ```bash
+  brew install fediim-dev/autoshot/autoshot
+  ```
+- **GitHub Releases:** Download `autoshot-processor-1.0.0-alpha02-standalone.jar` from https://github.com/fediim-dev/autoshot/releases.
+- **Build from source:**
+  ```bash
+  ./gradlew :autoshot-processor:fatJar
+  ```
+
 ### Execution Steps
-1. Build the standalone fat JAR:
-   ```bash
-   ./gradlew :autoshot-processor:fatJar
-   ```
-2. Run the processor CLI:
-   ```bash
-   java -jar autoshot-processor/build/libs/autoshot-processor-1.0.0-alpha02-standalone.jar \
-     --sources "path/to/src/main/kotlin,path/to/src/debug/kotlin" \
-     --output "src/screenshotTest/kotlin"
-   ```
-   *Note: Specify the output directory directly as `src/screenshotTest/kotlin` to bypass copying.*
+Scan Kotlin source files directly (`--sources`) or generate from KSP metadata (`--metadata`):
+```bash
+autoshot \
+  --sources "path/to/src/main/kotlin,path/to/src/debug/kotlin" \
+  --output "src/screenshotTest/kotlin" \
+  --custom-annotations "com.example.MyCustomPreview" \
+  --visibility-report "build/generated/autoshot/visibility_report.txt"
+```
+Or run the standalone JAR directly:
+```bash
+java -jar autoshot-processor/build/libs/autoshot-processor-1.0.0-alpha02-standalone.jar \
+  --sources "path/to/src/main/kotlin,path/to/src/debug/kotlin" \
+  --output "src/screenshotTest/kotlin"
+```
+To parse KSP output instead of scanning raw sources, replace `--sources ...` with `--metadata "build/generated/ksp/debug/resources/autoshot_metadata.txt"`.
+*Note: Specify the output directory directly as `src/screenshotTest/kotlin` to bypass copying. `--custom-annotations` and `--visibility-report` are optional.*
 
 ---
 
@@ -101,7 +164,7 @@ When asked to write screenshot tests manually:
    @PreviewTest
    @Composable
    @Preview
-   fun testMyButtonPreview() {
+   fun TestMyButtonPreview() {
        MyButtonPreview()
    }
    ```
