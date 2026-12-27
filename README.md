@@ -267,7 +267,7 @@ make publish-local
 ```
 
 ### CI Publishing Workflows
-- **Fediim Maven (`https://maven.fediim.dev/releases`)**: Triggered on `v*` tags (or `workflow_dispatch`) to publish non-SNAPSHOT releases to `https://maven.fediim.dev/releases`.
+- **Fediim Maven (`https://maven.fediim.dev/releases`)**: Triggered on `v<VERSION_NAME>` tags (or `workflow_dispatch` targeting an existing `v<VERSION_NAME>` tag). Requires a matching Git tag pointing to the released commit, publishes non-SNAPSHOT releases to `https://maven.fediim.dev/releases`, creates the GitHub Release with release JARs, and updates `Formula/autoshot.rb`.
 - **Releases (`.github/workflows/publish-release.yml`)**: Triggered on `v<VERSION_NAME>` tags (or `workflow_dispatch`). Verifies formatting, tests, and POM metadata, then publishes signed releases to **Maven Central** (gated by the `maven-central` GitHub environment), mirrors to **GitHub Packages**, creates the GitHub Release, and updates `Formula/autoshot.rb`.
 - **Snapshots (`.github/workflows/publish-snapshot.yml`)**: Manual `workflow_dispatch` on `main` when `VERSION_NAME` ends in `-SNAPSHOT`. Publishes unsigned snapshots to **GitHub Packages**.
 
